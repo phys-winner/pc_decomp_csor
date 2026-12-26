@@ -1,0 +1,114 @@
+{
+ "cryostasis": {
+  "digest": "6a1cddb27aeb0d24c1d97f9da0d21b31e11093bb3c48031047a5a2b61ff464c7",
+  "in": [
+   "sub_00404040",
+   "sub_00404063",
+   "sub_00404064",
+   "sub_004098EF",
+   "sub_00424752",
+   "sub_00434465",
+   "sub_00434474",
+   "sub_00450B55",
+   "sub_00452382",
+   "sub_0045444F",
+   "sub_00484848",
+   "sub_0048485A",
+   "sub_004B434F",
+   "sub_004C4544",
+   "sub_004E0049",
+   "sub_004E5345",
+   "sub_004F0046",
+   "sub_004F5345",
+   "sub_00524554",
+   "sub_00524F4B",
+   "sub_00524F4E",
+   "sub_00530001",
+   "sub_00554E45",
+   "sub_005AABD0",
+   "sub_005C2E2E",
+   "sub_005D5D5D",
+   "sub_005F004E",
+   "sub_005F0053",
+   "sub_005F5F5F",
+   "sub_0060BA30",
+   "sub_0060DF58",
+   "sub_0060E04D",
+   "sub_0060E188",
+   "sub_0060E2D8",
+   "sub_0060E408",
+   "sub_00610070",
+   "sub_00610072",
+   "sub_006116F8",
+   "sub_00611818",
+   "sub_00611CB8",
+   "sub_00626262",
+   "sub_00636578",
+   "sub_00636E79",
+   "sub_00644973",
+   "sub_0064656E",
+   "sub_00646C72",
+   "sub_00646E75",
+   "sub_00650065",
+   "sub_00656C62",
+   "sub_00656C67",
+   "sub_00657469",
+   "sub_00676767"
+  ],
+  "out": [
+   "sub_00614585",
+   "sub_006145C8"
+  ]
+ },
+ "fmodex": {
+  "digest": "561d0438410be752ee48930749afb17b6467eaa8472906640911250bee0a18f3",
+  "in": [
+   "sub_0A088CF0",
+   "sub_0A088D0E",
+   "sub_0A088D2A"
+  ],
+  "out": []
+ },
+ "fmodevent": {
+  "digest": "8174f23328cdac8f0197b1a4ce57e9a10918bb8f2f932e6eb476f5638e3ef744",
+  "in": [],
+  "out": []
+ },
+ "nxcharacter": {
+  "digest": "20229f0f0aee5263ff40d4222b07dc3250c0cbeb9b726008de6aeaf9ad361505",
+  "in": [],
+  "out": []
+ },
+ "nxcooking": {
+  "digest": "2fdd4fa8a6ba47ea698a42475a22f3d8b0329e8b94f034bad84f934d4df985c9",
+  "in": [
+   "sub_0E035DD8"
+  ],
+  "out": [
+   "sub_0E03D985",
+   "sub_0E03D9C8"
+  ]
+ },
+ "physxcore": {
+  "digest": "cb42d7256fc84fd8bd0fc54c6583a7b86b23f95edfb6d0d69db78e71a0820554",
+  "in": [
+   "sub_18288E18",
+   "sub_182899C8"
+  ],
+  "out": [
+   "sub_1828F575",
+   "sub_1828F5B8"
+  ]
+ },
+ "theora": {
+  "digest": "f9166ca4dc8a3d08006ba5650c402ee20f5bc3ee7cda55be2af6b16775b542f9",
+  "in": [
+   "sub_1A0380D8",
+   "sub_1A038228"
+  ],
+  "out": [
+   "sub_1A036895",
+   "sub_1A0368D8"
+  ]
+ }
+}

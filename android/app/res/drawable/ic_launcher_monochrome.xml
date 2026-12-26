@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- made by android/app/icon_src/generate_icon.py -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M52.8,24 L55.2,24 L56,31.2 L52,31.2 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M47,26.2 L61,26.2 L61,28 L47,28 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M56.6,24 L56.53,24.58 L56.34,25.13 L56.03,25.62 L55.62,26.03 L55.13,26.34 L54.58,26.53 L54,26.6 L53.42,26.53 L52.87,26.34 L52.38,26.03 L51.97,25.62 L51.66,25.13 L51.47,24.58 L51.4,24 L51.47,23.42 L51.66,22.87 L51.97,22.38 L52.38,21.97 L52.87,21.66 L53.42,21.47 L54,21.4 L54.58,21.47 L55.13,21.66 L55.62,21.97 L56.03,22.38 L56.34,22.87 L56.53,23.42 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M35,31 L73,31 L71,38.5 L37,38.5 Z M39.5,33 L45,33 L45,36.5 L39.5,36.5 Z M46.8,33 L52.3,33 L52.3,36.5 L46.8,36.5 Z M55.7,33 L61.2,33 L61.2,36.5 L55.7,36.5 Z M63,33 L68.5,33 L68.5,36.5 L63,36.5 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M41,40 L67,40 L69,46 L54,48 L39,46 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M30,48.5 L53,51.5 L53,82.3 L51,81 L42,72 L34,60 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M78,48.5 L55,51.5 L55,82.3 L57,81 L66,72 L74,60 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M25.5,68 L31.5,64.5 L38,71.5 L43,78.2 L39,81 L30.5,77 Z"/>
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M82.5,68 L76.5,64.5 L70,71.5 L65,78.2 L69,81 L77.5,77 Z"/>
+</vector>

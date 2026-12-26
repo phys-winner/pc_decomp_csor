@@ -1,0 +1,377 @@
+{
+  "schema": 1,
+  "app": {
+    "performanceHud": true,
+    "label": "Cryostasis",
+    "title": "Cryostasis",
+    "subtitle": {
+      "en": "Android ARM64 port",
+      "ru": "Порт для Android ARM64"
+    },
+    "logTag": "Cryostasis",
+    "storage": "Cryostasis",
+    "github": "phys-winner/pc_decomp_csor",
+    "updates": false,
+    "languages": [
+      "en",
+      "ru"
+    ],
+    "licenses": [
+      {"path": "notices/THIRD_PARTY_NOTICES.md", "title": {"en": "Third-party components", "ru": "Сторонние компоненты"}},
+      {"path": "notices/GPL-3.0.txt", "title": "GNU GPL 3.0"},
+      {"path": "notices/pcrecomp-license.txt", "title": "pcrecomp (MIT)"},
+      {"path": "notices/fsr1-license.txt", "title": "AMD FidelityFX FSR 1 (MIT)"},
+      {"path": "notices/astcenc-license.txt", "title": "astcenc (Apache-2.0)"},
+      {"path": "notices/etcpak-license.txt", "title": "etcpak (BSD-3-Clause)"},
+      {
+        "path": "licenses/",
+        "title": {
+          "en": "Vulkan drivers and helpers",
+          "ru": "Драйверы Vulkan и вспомогательные библиотеки"
+        }
+      }
+    ],
+    "hooks": "org.cryostasis.port.LauncherHooks",
+    "allFilesAccess": true,
+    "localNetwork": false,
+    "autoLaunch": false,
+    "gameModeNotice": true,
+    "processes": {
+      "launcher": ":launcher"
+    }
+  },
+  "theme": {
+    "background": [
+      "#0E2433",
+      "#07141C",
+      "#02070C"
+    ],
+    "card": "#E6102836",
+    "cardStroke": "#668FCAE8",
+    "cell": "#163040",
+    "accent": "#9FD4EA",
+    "accentDark": "#2E6F8A",
+    "primaryFill": "#123246",
+    "playGlow": "#9FD4EA",
+    "playParticles": "#E7F6FF",
+    "playParticleStyle": "snow",
+    "text": "#F3F8FB",
+    "muted": "#A9C0CC",
+    "error": "#FF8C7A",
+    "good": "#9FD59A",
+    "titleFont": "sans-serif-medium"
+  },
+  "distributions": [
+    {
+      "id": "cryostasis",
+      "title": "Cryostasis",
+      "version": "1.02 PhysX",
+      "activity": "org.cryostasis.port.GameActivity",
+      "renderers": [
+        "vulkan",
+        "vulkan-turnip",
+        "vulkan-panvk",
+        "gles"
+      ],
+      "parts": [
+        {
+          "id": "game",
+          "title": {
+            "en": "Game data",
+            "ru": "Данные игры"
+          },
+          "folder": "{storage}/game",
+          "fixed": false,
+          "marker": "cryostasis.exe",
+          "required": [
+            "cryostasis.exe",
+            "fmodex.dll",
+            "fmod_event.dll",
+            "NxCharacter.dll",
+            "NxCooking.dll",
+            "Data/"
+          ],
+          "needed": [
+            "cryostasis.exe",
+            "fmodex.dll",
+            "fmod_event.dll",
+            "NxCharacter.dll",
+            "NxCooking.dll",
+            "Data/",
+            "config.cfg",
+            "setlocale.cfg",
+            "autoexec.cfg",
+            "readme.txt"
+          ],
+          "mount": true
+        }
+      ]
+    }
+  ],
+  "renderers": {
+    "default": "vulkan",
+    "modes": [
+      {
+        "id": "vulkan",
+        "kind": "vulkan",
+        "title": "Vulkan",
+        "vulkan": "1.1",
+        "probe": "version",
+        "textureCache": "read",
+        "needsBC": false,
+        "description": {
+          "en": "The game's Direct3D 10 renderer drawn natively with Vulkan 1.1 on the system driver. BC textures are decoded on the CPU when the driver has no BC.",
+          "ru": "Рендерер Direct3D 10 игры, нативно через Vulkan 1.1 на системном драйвере. Текстуры BC декодируются на процессоре, если драйвер их не умеет."
+        }
+      },
+      {
+        "id": "vulkan-turnip",
+        "kind": "turnip",
+        "textureCache": "read",
+        "maintenance1": true,
+        "title": "Vulkan (Turnip)",
+        "vulkan": "1.0",
+        "minSdk": 30,
+        "probe": "version",
+        "vulkanRequires": [
+          "androidSurface",
+          "swapchain",
+          "graphicsQueue"
+        ],
+        "adreno": [
+          600,
+          799
+        ],
+        "needsBC": false,
+        "driver": "libut3_turnip.so",
+        "libraries": [
+          "libadrenotools.so",
+          "libmain_hook.so",
+          "libhook_impl.so",
+          "libfile_redirect_hook.so",
+          "libgsl_alloc_hook.so",
+          "libc++_shared.so",
+          "libut3_turnip.so"
+        ],
+        "description": {
+          "en": "Rendering with Mesa Turnip on compatible Adreno GPUs. An imported driver takes priority when selected.",
+          "ru": "Рендеринг через Mesa Turnip на совместимых GPU Adreno. Используется выбранный пользовательский драйвер или встроенный Turnip."
+        }
+      },
+      {
+        "id": "vulkan-panvk",
+        "kind": "panvk",
+        "textureCache": "read",
+        "maintenance1": true,
+        "title": "Vulkan (PanVK)",
+        "vulkan": "1.0",
+        "minSdk": 30,
+        "probe": "version",
+        "vulkanRequires": [
+          "androidSurface",
+          "swapchain",
+          "graphicsQueue"
+        ],
+        "needsBC": false,
+        "driver": "libvulkan_panfrost.so",
+        "libraries": [
+          "libadrenotools.so",
+          "libmain_hook.so",
+          "libhook_impl.so",
+          "libfile_redirect_hook.so",
+          "libgsl_alloc_hook.so",
+          "libc++_shared.so",
+          "libvulkan_panfrost.so"
+        ],
+        "description": {
+          "en": "Mesa PanVK for compatible Mali GPUs. You can choose a custom PanVK ZIP or .so library.",
+          "ru": "Mesa PanVK для совместимых GPU Mali. Можно выбрать свой драйвер PanVK в ZIP или .so."
+        }
+      },
+      {
+        "id": "gles",
+        "kind": "gles",
+        "gles": "3.2",
+        "textureCache": "read",
+        "title": "OpenGL ES",
+        "description": {
+          "en": "The game's Direct3D 10 renderer drawn natively with OpenGL ES 3.2.",
+          "ru": "Рендерер Direct3D 10 игры, нативно через OpenGL ES 3.2."
+        }
+      }
+    ]
+  },
+  "textures": {
+    "backend": "org.cryostasis.port.TextureConverter",
+    "separateCache": true,
+    "formats": ["DXT1", "DXT3", "DXT5"],
+    "etc2Formats": ["ETC2_RGB", "ETC2_RGB_SRGB", "ETC2_RGBA", "ETC2_RGBA_SRGB"],
+    "astcFormats": ["ASTC_4x4", "ASTC_4x4_SRGB"],
+    "hint": {
+      "en": "ASTC 4×4 preserves more detail. ETC2 packs opaque textures into less space. Both can reduce CPU decoding and use a cache you can delete.",
+      "ru": "ASTC 4×4 лучше сохраняет детали. ETC2 требует меньше места для непрозрачных текстур. Оба варианта сокращают декодирование на CPU. Кэш можно удалить."
+    }
+  },
+  "hints": {
+    "gameFiles": {
+      "en": "Select the installed Cryostasis folder that contains cryostasis.exe and Data. A ZIP is verified and unpacked, or a ZIP whose files are stored without compression can be played directly. User data is kept separately in /sdcard/Cryostasis/userdata. The port reads cryostasis.exe and the game's libraries (fmodex, fmod_event, NxCharacter, NxCooking) from this data: keep the original files.",
+      "ru": "Выберите папку установленной Cryostasis с cryostasis.exe и Data. ZIP будет проверен и распакован; ZIP с файлами без сжатия можно использовать напрямую. Пользовательские данные хранятся отдельно в /sdcard/Cryostasis/userdata. cryostasis.exe и библиотеки игры (fmodex, fmod_event, NxCharacter, NxCooking) порт читает из этих данных: оставьте исходные файлы."
+    },
+    "options": {
+      "en": "Choose the renderer and render scale here. Render scale is the percentage of the screen resolution used for both dimensions; lower values improve performance. 50 % is the default. PhysX hardware, fluids, cloth, antialiasing and motion blur start off; the game's own menu can turn PhysX extras back on. Touch, keyboard, mouse and a gamepad all work.",
+      "ru": "Здесь выбираются рендерер и масштаб рендеринга. Масштаб задаёт долю разрешения экрана для обеих сторон; меньшее значение повышает производительность. По умолчанию — 50 %. Аппаратный PhysX, жидкости, ткань, сглаживание и размытие движения сначала выключены; меню самой игры может снова включить эффекты PhysX. Сенсор, клавиатура, мышь и геймпад работают."
+    }
+  },
+  "options": [
+    {
+      "key": "render_scale",
+      "type": "choice",
+      "default": "0.5",
+      "title": {
+        "en": "Render scale",
+        "ru": "Масштаб рендеринга"
+      },
+      "hint": {
+        "en": "Percentage of the screen resolution, for both sides. Lower is faster; 50 % is the default, 40 % with 3 GB of memory or less. On phones with a PowerVR GPU (Pixel 10) the game uses at most 50 %: with more the whole phone could reboot.",
+        "ru": "Процент от разрешения экрана для обеих сторон. Меньшее значение работает быстрее; по умолчанию — 50 %, а при 3 ГБ памяти и меньше — 40 %. На телефонах с графикой PowerVR (Pixel 10) игра берёт не больше 50 %: при большем масштабе мог перезагрузиться весь телефон."
+      },
+      "choices": [
+        { "value": "1.0", "title": "100 %" },
+        { "value": "0.9", "title": "90 %" },
+        { "value": "0.75", "title": "75 %" },
+        { "value": "0.67", "title": "67 %" },
+        { "value": "0.6", "title": "60 %" },
+        { "value": "0.5", "title": "50 %" },
+        { "value": "0.45", "title": "45 %" },
+        { "value": "0.4", "title": "40 %" }
+      ]
+    },
+    {
+      "key": "large_address_aware",
+      "type": "bool",
+      "default": "0",
+      "defaultMinRamGiB": 5,
+      "arm64Only": true,
+      "title": {
+        "en": "4 GB address space",
+        "ru": "Адресное пространство 4 ГБ"
+      },
+      "hint": {
+        "en": "Lets the 32-bit game use more than 2 GB, which avoids the original \"Can't upload texture\" failure on large levels.",
+        "ru": "Позволяет 32-битной игре использовать больше 2 ГБ и обходит исходную ошибку «Can't upload texture» на больших уровнях."
+      }
+    },
+    {
+      "key": "adpf",
+      "type": "bool",
+      "default": "1",
+      "title": {
+        "en": "Performance hints (ADPF)",
+        "ru": "Подсказки производительности (ADPF)"
+      },
+      "hint": {
+        "en": "On by default. Reports each frame's work time to Android so it can raise the clocks the game needs. Turn it off if the phone overheats or the frame rate becomes unstable.",
+        "ru": "По умолчанию включено. Сообщает Android время работы каждого кадра, чтобы система подняла нужные игре частоты. Выключите, если телефон перегревается или частота кадров стала нестабильной."
+      }
+    },
+    {
+      "key": "community_fixes",
+      "type": "bool",
+      "default": "1",
+      "title": {
+        "en": "Community fixes",
+        "ru": "Исправления от сообщества"
+      },
+      "hint": {
+        "en": "\"Cryostasis (2008) - Fixes\" (PCGamingWiki), carried by the port: corrected level scripts, subtitles, textures and character settings. On by default; the game's own files are not changed. Better switched before a new game.",
+        "ru": "«Cryostasis (2008) - Fixes» (PCGamingWiki), входит в порт: исправленные скрипты уровней, субтитры, текстуры и параметры персонажей. Включено по умолчанию; файлы игры не изменяются. Переключать лучше перед новой игрой."
+      }
+    },
+    {
+      "key": "text_language",
+      "type": "choice",
+      "default": "en",
+      "title": {
+        "en": "Text language",
+        "ru": "Язык текста"
+      },
+      "hint": {
+        "en": "Requires an installed language pack; a missing pack or file falls back to English. Text and voices are independent.",
+        "ru": "Нужен установленный языковой пакет; отсутствующий пакет или файл заменяется английским. Текст и озвучка выбираются отдельно."
+      },
+      "choices": [
+        {
+          "value": "en",
+          "title": "English"
+        },
+        {
+          "value": "ru",
+          "title": "Русский"
+        },
+        {
+          "value": "es",
+          "title": "Español"
+        },
+        {
+          "value": "de",
+          "title": "Deutsch"
+        },
+        {
+          "value": "fr",
+          "title": "Français"
+        },
+        {
+          "value": "it",
+          "title": "Italiano"
+        },
+        {
+          "value": "pl",
+          "title": "Polski"
+        }
+      ]
+    },
+    {
+      "key": "voice_language",
+      "type": "choice",
+      "default": "en",
+      "title": {
+        "en": "Voice language",
+        "ru": "Язык озвучки"
+      },
+      "hint": {
+        "en": "Requires an installed language pack; a missing pack or file falls back to English. Text and voices are independent.",
+        "ru": "Нужен установленный языковой пакет; отсутствующий пакет или файл заменяется английским. Текст и озвучка выбираются отдельно."
+      },
+      "choices": [
+        {
+          "value": "en",
+          "title": "English"
+        },
+        {
+          "value": "ru",
+          "title": "Русский"
+        },
+        {
+          "value": "es",
+          "title": "Español"
+        },
+        {
+          "value": "de",
+          "title": "Deutsch"
+        },
+        {
+          "value": "fr",
+          "title": "Français"
+        },
+        {
+          "value": "it",
+          "title": "Italiano"
+        },
+        {
+          "value": "pl",
+          "title": "Polski"
+        }
+      ]
+    }
+  ]
+}

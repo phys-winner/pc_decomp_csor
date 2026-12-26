@@ -1,0 +1,87 @@
+{
+  "modules": [
+    {
+      "name": "cryostasis",
+      "file": "cryostasis.exe",
+      "from_game": true,
+      "exe": true,
+      "base": "0x400000",
+      "source": "c:\\Games\\Cryostasis\\cryostasis.exe",
+      "sha256": "05020a0c4d0cb46639afba6715ac6bf51b7847fef68950eb85af368f7d66c905"
+    },
+    {
+      "name": "fmodex",
+      "file": "fmodex.dll",
+      "from_game": true,
+      "exe": false,
+      "base": "0x0A000000",
+      "source": "c:\\Games\\Cryostasis\\fmodex.dll",
+      "sha256": "74ee8b333bb4055b554b4da716dc6b925341728a8f228be0d824a92dc473a6f1"
+    },
+    {
+      "name": "fmodevent",
+      "file": "fmod_event.dll",
+      "from_game": true,
+      "exe": false,
+      "base": "0x0C000000",
+      "source": "c:\\Games\\Cryostasis\\fmod_event.dll",
+      "sha256": "0a85d8380ba8c06752cf6def6d554e5b49a1e25bff712a95dfb0fc1240ad7492"
+    },
+    {
+      "name": "nxcharacter",
+      "file": "NxCharacter.dll",
+      "from_game": true,
+      "exe": false,
+      "base": "0x0D000000",
+      "source": "c:\\Games\\Cryostasis\\NxCharacter.dll",
+      "sha256": "a54a6af8f6e022173178fb714a943e5099d2472db38e0eebddcc623a5654e26f"
+    },
+    {
+      "name": "nxcooking",
+      "file": "NxCooking.dll",
+      "from_game": true,
+      "exe": false,
+      "base": "0x0E000000",
+      "source": "c:\\Games\\Cryostasis\\NxCooking.dll",
+      "sha256": "885ea55efbbbe1cb5c09e9b8f427ac9edc6dcaa1bc3a76889e9a1abccbb47c15"
+    },
+    {
+      "name": "physxcore",
+      "file": "PhysXCore.dll",
+      "exe": false,
+      "base": "0x18000000",
+      "source": "C:\\Program Files (x86)\\NVIDIA Corporation\\PhysX\\Engine\\v2.7.3\\PhysXCore.dll",
+      "sha256": "6ee933831da916518ff979c8388cc4140873ef901e12ec15dfe1bcdd866419d7"
+    },
+    {
+      "name": "theora",
+      "file": "theora.dll",
+      "exe": false,
+      "base": "0x1A000000",
+      "source": "c:\\Games\\Cryostasis\\theora.dll",
+      "sha256": "ded47e70c163e24ef08858538a41eaf62e8f1ade8edb6ae7386f8afaba774fd2",
+      "linked": false,
+      "why": "no image imports or loads it"
+    },
+    {
+      "name": "d3dx10",
+      "file": "d3dx10_39.dll",
+      "exe": false,
+      "base": "0x1C000000",
+      "source": "C:\\Windows\\SysWOW64\\d3dx10_39.dll",
+      "sha256": "613afdb8b44bb3bed945279229d9604a3cd553f8c2b9b091235cbab8cd00de61",
+      "linked": false,
+      "why": "android/render10/r10_effect.c has the two functions that cryostasis.exe imports"
+    },
+    {
+      "name": "d3dx9",
+      "file": "D3DX9_39.dll",
+      "exe": false,
+      "base": "0x30000000",
+      "source": "c:\\Games\\Cryostasis\\D3DX9_39.dll",
+      "sha256": "5d29988cad858f754ecc62c3d30de555f82cc21b5b26c448b890295e9b7bee82",
+      "linked": false,
+      "why": "android/host/cryo_d3dx9.c has the two functions that cryostasis.exe imports"
+    }
+  ]
+}

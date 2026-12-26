@@ -1,0 +1,8 @@
+[submodule "reference/bioshock"]
+	path = reference/bioshock
+	url = https://github.com/phys-winner/pc_decomp_bs1.git
+	ignore = dirty
+[submodule "reference/dlmalloc"]
+	path = reference/dlmalloc
+	url = https://github.com/aradzie/dlmalloc.git
+	ignore = dirty

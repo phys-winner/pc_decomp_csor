@@ -1,0 +1,1075 @@
+{
+  "overrides": [
+    {
+      "symbol": "sub_0060E610",
+      "module": "cryostasis",
+      "source": "android/native/strstr.c"
+    },
+    {
+      "symbol": "sub_00403751",
+      "module": "cryostasis",
+      "source": "android/native/copy_mmx.c"
+    },
+    {
+      "symbol": "sub_0060E030",
+      "module": "cryostasis",
+      "source": "android/native/cisqrt.c"
+    },
+    {
+      "symbol": "sub_0060EA70",
+      "module": "cryostasis",
+      "source": "android/native/crt.c"
+    },
+    {
+      "symbol": "sub_0060F53A",
+      "module": "cryostasis",
+      "source": "android/native/crt.c"
+    },
+    {
+      "symbol": "sub_005ED520",
+      "module": "cryostasis",
+      "source": "android/native/hot_x87.c"
+    },
+    {
+      "symbol": "sub_004013C5",
+      "module": "cryostasis",
+      "source": "android/native/hot_x87.c"
+    },
+    {
+      "symbol": "sub_00402031",
+      "module": "cryostasis",
+      "source": "android/native/hot_game.c"
+    },
+    {
+      "symbol": "sub_0040BBFE",
+      "module": "cryostasis",
+      "source": "android/native/box_test.c"
+    },
+    {
+      "symbol": "sub_004081AC",
+      "module": "cryostasis",
+      "source": "android/native/hot_game.c"
+    },
+    {
+      "symbol": "sub_005ABAE0",
+      "module": "cryostasis",
+      "source": "android/native/script_defines.c"
+    },
+    {
+      "symbol": "sub_0060E580",
+      "module": "cryostasis",
+      "source": "android/native/crt_leaves.c"
+    },
+    {
+      "symbol": "sub_0061C500",
+      "module": "cryostasis",
+      "source": "android/native/crt_leaves.c"
+    },
+    {
+      "symbol": "sub_18155FE0",
+      "module": "physxcore",
+      "source": "android/native/checksums.c"
+    },
+    {
+      "symbol": "sub_302F4125",
+      "module": "d3dx9",
+      "source": "android/native/zlib_checksums.c"
+    },
+    {
+      "symbol": "sub_302F5FD9",
+      "module": "d3dx9",
+      "source": "android/native/zlib_checksums.c"
+    },
+    {
+      "symbol": "sub_302F438A",
+      "module": "d3dx9",
+      "source": "android/native/zlib_inflate.c"
+    },
+    {
+      "symbol": "sub_302F42A6",
+      "module": "d3dx9",
+      "source": "android/native/zlib_inflate.c"
+    },
+    {
+      "symbol": "sub_302F43A8",
+      "module": "d3dx9",
+      "source": "android/native/zlib_inflate.c"
+    },
+    {
+      "symbol": "sub_302F4260",
+      "module": "d3dx9",
+      "source": "android/native/zlib_inflate.c"
+    },
+    {
+      "symbol": "sub_302F4217",
+      "module": "d3dx9",
+      "source": "android/native/zlib_inflate.c"
+    },
+    {
+      "symbol": "sub_00408134",
+      "module": "cryostasis",
+      "source": "android/native/load_point_scan.c",
+      "kernel": "load_point_scan"
+    },
+    {
+      "symbol": "sub_0040761C",
+      "module": "cryostasis",
+      "source": "android/native/combat_name.c"
+    },
+    {
+      "symbol": "sub_00404566",
+      "module": "cryostasis",
+      "source": "android/native/save_load_once.c"
+    },
+    {
+      "symbol": "sub_00408AB2",
+      "module": "cryostasis",
+      "source": "android/native/save_load_once.c"
+    },
+    {
+      "symbol": "sub_0040A907",
+      "module": "cryostasis",
+      "source": "android/native/load_scripts.c"
+    },
+    {
+      "symbol": "sub_00409EB7",
+      "module": "cryostasis",
+      "source": "android/native/skin_append.c"
+    },
+    {
+      "symbol": "sub_005B6C20",
+      "module": "cryostasis",
+      "source": "android/native/material_expr.c"
+    },
+    {
+      "symbol": "sub_005AF100",
+      "module": "cryostasis",
+      "source": "android/native/script_cond.c"
+    },
+    {
+      "symbol": "sub_005C9370",
+      "module": "cryostasis",
+      "source": "android/native/script_stage.c"
+    },
+    {
+      "symbol": "sub_005C6860",
+      "module": "cryostasis",
+      "source": "android/native/script_run.c"
+    },
+    {
+      "symbol": "sub_005B7410",
+      "module": "cryostasis",
+      "source": "android/native/script_run.c"
+    },
+    {
+      "symbol": "sub_00409287",
+      "module": "cryostasis",
+      "source": "android/native/shadow_silhouette.c"
+    },
+    {
+      "symbol": "sub_00409561",
+      "module": "cryostasis",
+      "source": "android/native/shadow_volume.c"
+    },
+    {
+      "symbol": "sub_004076B2",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_00408FA3",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_0040AF47",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_00407270",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_00403224",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_0040AE16",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_00401B2C",
+      "module": "cryostasis",
+      "source": "android/native/float_leaves.c"
+    },
+    {
+      "symbol": "sub_00407900",
+      "module": "cryostasis",
+      "source": "android/native/light_list.c"
+    },
+    {
+      "symbol": "sub_00611970",
+      "module": "cryostasis",
+      "source": "android/native/qsort.c"
+    },
+    {
+      "symbol": "sub_005E52F0",
+      "module": "cryostasis",
+      "source": "android/native/ray_world.c"
+    },
+    {
+      "symbol": "sub_005E5250",
+      "module": "cryostasis",
+      "source": "android/native/ray_world.c"
+    },
+    {
+      "symbol": "sub_00403445",
+      "module": "cryostasis",
+      "source": "android/native/ray_world.c"
+    },
+    {
+      "symbol": "sub_0052C800",
+      "module": "cryostasis",
+      "source": "android/native/node_graph.c"
+    },
+    {
+      "symbol": "sub_0052D8A0",
+      "module": "cryostasis",
+      "source": "android/native/node_graph.c"
+    },
+    {
+      "symbol": "sub_00572230",
+      "module": "cryostasis",
+      "source": "android/native/node_graph.c"
+    },
+    {
+      "symbol": "sub_0040A664",
+      "module": "cryostasis",
+      "source": "android/native/state_objects.c"
+    },
+    {
+      "symbol": "sub_00406956",
+      "module": "cryostasis",
+      "source": "android/native/state_objects.c"
+    },
+    {
+      "symbol": "sub_0060E3B0",
+      "module": "cryostasis",
+      "source": "android/native/trig.c"
+    },
+    {
+      "symbol": "sub_0060E280",
+      "module": "cryostasis",
+      "source": "android/native/trig.c"
+    },
+    {
+      "symbol": "sub_004016D1",
+      "module": "cryostasis",
+      "source": "android/native/trig.c"
+    },
+    {
+      "symbol": "sub_00405BF0",
+      "module": "cryostasis",
+      "source": "android/native/planes.c"
+    },
+    {
+      "symbol": "sub_004042D7",
+      "module": "cryostasis",
+      "source": "android/native/planes.c"
+    },
+    {
+      "symbol": "sub_00409C55",
+      "module": "cryostasis",
+      "source": "android/native/planes.c"
+    },
+    {
+      "symbol": "sub_0061560B",
+      "module": "cryostasis",
+      "source": "android/native/crt_ptd.c"
+    },
+    {
+      "symbol": "sub_00406FA0",
+      "module": "cryostasis",
+      "source": "android/native/effect_vars.c"
+    },
+    {
+      "symbol": "sub_004093B8",
+      "module": "cryostasis",
+      "source": "android/native/effect_vars.c"
+    },
+    {
+      "symbol": "sub_0040896D",
+      "module": "cryostasis",
+      "source": "android/native/portal_walk.c"
+    },
+    {
+      "symbol": "sub_0040798C",
+      "module": "cryostasis",
+      "source": "android/native/sprites.c"
+    },
+    {
+      "symbol": "sub_00409039",
+      "module": "cryostasis",
+      "source": "android/native/sprites.c"
+    },
+    {
+      "symbol": "sub_004075E0",
+      "module": "cryostasis",
+      "source": "android/native/pose.c"
+    },
+    {
+      "symbol": "sub_0040A475",
+      "module": "cryostasis",
+      "source": "android/native/pose.c"
+    },
+    {
+      "symbol": "sub_0040993A",
+      "module": "cryostasis",
+      "source": "android/native/pose.c"
+    },
+    {
+      "symbol": "sub_004094E4",
+      "module": "cryostasis",
+      "source": "android/native/pose.c"
+    },
+    {
+      "symbol": "sub_00574310",
+      "module": "cryostasis",
+      "source": "android/native/body_checks.c"
+    },
+    {
+      "symbol": "sub_005748B0",
+      "module": "cryostasis",
+      "source": "android/native/body_checks.c"
+    },
+    {
+      "symbol": "sub_005249C0",
+      "module": "cryostasis",
+      "source": "android/native/object_light.c"
+    },
+    {
+      "symbol": "sub_005198E0",
+      "module": "cryostasis",
+      "source": "android/native/object_light.c"
+    },
+    {
+      "symbol": "sub_005242E0",
+      "module": "cryostasis",
+      "source": "android/native/place_emitters.c"
+    },
+    {
+      "symbol": "sub_00408AC6",
+      "module": "cryostasis",
+      "source": "android/native/face_batches.c"
+    },
+    {
+      "symbol": "sub_005B2920",
+      "module": "cryostasis",
+      "source": "android/native/object_data.c"
+    },
+    {
+      "symbol": "sub_0060E558",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_004078DD",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_00405538",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_0040706D",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_00407928",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_00406EBF",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_00405966",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_0051DD20",
+      "module": "cryostasis",
+      "source": "android/native/particles.c"
+    },
+    {
+      "symbol": "sub_0051C9F0",
+      "module": "cryostasis",
+      "source": "android/native/particles.c"
+    },
+    {
+      "symbol": "sub_00519240",
+      "module": "cryostasis",
+      "source": "android/native/particles.c"
+    },
+    {
+      "symbol": "sub_005BC8F0",
+      "module": "cryostasis",
+      "source": "android/native/script_waves.c"
+    },
+    {
+      "symbol": "sub_00403ED6",
+      "module": "cryostasis",
+      "source": "android/native/light_faces.c"
+    },
+    {
+      "symbol": "sub_00401C30",
+      "module": "cryostasis",
+      "source": "android/native/pose_blend.c"
+    },
+    {
+      "symbol": "sub_0040367A",
+      "module": "cryostasis",
+      "source": "android/native/pose_blend.c"
+    },
+    {
+      "symbol": "sub_00402D01",
+      "module": "cryostasis",
+      "source": "android/native/pose_blend.c"
+    },
+    {
+      "symbol": "sub_0052B7B0",
+      "module": "cryostasis",
+      "source": "android/native/trigger_scan.c"
+    },
+    {
+      "symbol": "sub_00405628",
+      "module": "cryostasis",
+      "source": "android/native/model_draw.c"
+    },
+    {
+      "symbol": "sub_0A020CE9",
+      "module": "fmodex",
+      "source": "android/native/fmod_reverb.c"
+    },
+    {
+      "symbol": "sub_0A02352E",
+      "module": "fmodex",
+      "source": "android/native/fmod_mixer.c"
+    },
+    {
+      "symbol": "sub_0A080D5C",
+      "module": "fmodex",
+      "source": "android/native/fmod_mixer.c"
+    },
+    {
+      "symbol": "sub_0A081230",
+      "module": "fmodex",
+      "source": "android/native/fmod_mixer.c"
+    },
+    {
+      "symbol": "sub_00403D14",
+      "module": "cryostasis",
+      "source": "android/native/view_culling.c"
+    },
+    {
+      "symbol": "sub_004061B3",
+      "module": "cryostasis",
+      "source": "android/native/view_culling.c"
+    },
+    {
+      "symbol": "sub_00403AB2",
+      "module": "cryostasis",
+      "source": "android/native/vertex_streams.c"
+    },
+    {
+      "symbol": "sub_00408625",
+      "module": "cryostasis",
+      "source": "android/native/vertex_streams.c"
+    },
+    {
+      "symbol": "sub_00409728",
+      "module": "cryostasis",
+      "source": "android/native/axes.c"
+    },
+    {
+      "symbol": "sub_004082A6",
+      "module": "cryostasis",
+      "source": "android/native/axes.c"
+    },
+    {
+      "symbol": "sub_0040199C",
+      "module": "cryostasis",
+      "source": "android/native/axes.c"
+    },
+    {
+      "symbol": "sub_0040BE9C",
+      "module": "cryostasis",
+      "source": "android/native/axes.c"
+    },
+    {
+      "symbol": "sub_0040730B",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00403F94",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00404E08",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00409A9D",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00551840",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00538750",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_00405925",
+      "module": "cryostasis",
+      "source": "android/native/small_leaves.c"
+    },
+    {
+      "symbol": "sub_0040A330",
+      "module": "cryostasis",
+      "source": "android/native/view_matrices.c"
+    },
+    {
+      "symbol": "sub_00406168",
+      "module": "cryostasis",
+      "source": "android/native/view_matrices.c"
+    },
+    {
+      "symbol": "sub_00404A2A",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00405B69",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00405CDB",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00408EFE",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_0040B893",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00403A6C",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_0040BE8D",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004094DA",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_0040619A",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_0040B44C",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00407EF0",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004077DE",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004023E2",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004058DF",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004037AB",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00404A11",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004038FF",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_00401AAF",
+      "module": "cryostasis",
+      "source": "android/native/geometry_leaves.c"
+    },
+    {
+      "symbol": "sub_004021A3",
+      "module": "cryostasis",
+      "source": "android/native/node_path.c"
+    },
+    {
+      "symbol": "sub_0040B258",
+      "module": "cryostasis",
+      "source": "android/native/entity_lookup.c"
+    },
+    {
+      "symbol": "sub_00409D68",
+      "module": "cryostasis",
+      "source": "android/native/entity_lookup.c"
+    },
+    {
+      "symbol": "sub_18166840",
+      "module": "physxcore",
+      "source": "android/native/physx_obb.c"
+    },
+    {
+      "symbol": "sub_181677C0",
+      "module": "physxcore",
+      "source": "android/native/physx_obb.c"
+    },
+    {
+      "symbol": "sub_005E09A0",
+      "module": "cryostasis",
+      "source": "android/native/face_trace.c"
+    },
+    {
+      "symbol": "sub_00407225",
+      "module": "cryostasis",
+      "source": "android/native/face_trace.c"
+    },
+    {
+      "symbol": "sub_00409791",
+      "module": "cryostasis",
+      "source": "android/native/face_trace.c"
+    },
+    {
+      "symbol": "sub_004015F5",
+      "module": "cryostasis",
+      "source": "android/native/face_trace.c"
+    },
+    {
+      "symbol": "sub_18288B00",
+      "module": "physxcore",
+      "source": "android/native/physx_crt.c"
+    },
+    {
+      "symbol": "sub_182886D0",
+      "module": "physxcore",
+      "source": "android/native/physx_crt.c"
+    },
+    {
+      "symbol": "sub_181B0760",
+      "module": "physxcore",
+      "source": "android/native/physx_frame.c"
+    },
+    {
+      "symbol": "sub_181A9A20",
+      "module": "physxcore",
+      "source": "android/native/physx_frame.c"
+    },
+    {
+      "symbol": "sub_005B07E0",
+      "module": "cryostasis",
+      "source": "android/native/script_waves.c"
+    },
+    {
+      "symbol": "sub_00408F9E",
+      "module": "cryostasis",
+      "source": "android/native/particle_quads.c"
+    },
+    {
+      "symbol": "sub_0040BC12",
+      "module": "cryostasis",
+      "source": "android/native/draw_body.c"
+    },
+    {
+      "symbol": "sub_0040A6BE",
+      "module": "cryostasis",
+      "source": "android/native/draw_body.c"
+    },
+    {
+      "symbol": "sub_0040515A",
+      "module": "cryostasis",
+      "source": "android/native/draw_body.c"
+    },
+    {
+      "symbol": "sub_00402ADB",
+      "module": "cryostasis",
+      "source": "android/native/draw_body.c"
+    },
+    {
+      "symbol": "sub_005DC930",
+      "module": "cryostasis",
+      "source": "android/native/near_geometry.c"
+    },
+    {
+      "symbol": "sub_0051E210",
+      "module": "cryostasis",
+      "source": "android/native/particle_update.c"
+    },
+    {
+      "symbol": "sub_005A7B80",
+      "module": "cryostasis",
+      "source": "android/native/console_command.c"
+    },
+    {
+      "symbol": "sub_0040B7F8",
+      "module": "cryostasis",
+      "source": "android/native/draw_lists.c"
+    },
+    {
+      "symbol": "sub_0040B04B",
+      "module": "cryostasis",
+      "source": "android/native/draw_lists.c"
+    },
+    {
+      "symbol": "sub_00406E6A",
+      "module": "cryostasis",
+      "source": "android/native/draw_lists.c"
+    },
+    {
+      "symbol": "sub_00407E46",
+      "module": "cryostasis",
+      "source": "android/native/material_values.c"
+    },
+    {
+      "symbol": "sub_004071A3",
+      "module": "cryostasis",
+      "source": "android/native/material_values.c"
+    },
+    {
+      "symbol": "sub_004033F0",
+      "module": "cryostasis",
+      "source": "android/native/particle_defaults.c"
+    },
+    {
+      "symbol": "sub_0040AB8C",
+      "module": "cryostasis",
+      "source": "android/native/device_glue.c"
+    },
+    {
+      "symbol": "sub_00508D40",
+      "module": "cryostasis",
+      "source": "android/native/seen_places.c"
+    },
+    {
+      "symbol": "sub_005E01E0",
+      "module": "cryostasis",
+      "source": "android/native/entity_lookup.c"
+    },
+    {
+      "symbol": "sub_005E9CE0",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_005EAFB0",
+      "module": "cryostasis",
+      "source": "android/native/crt_rand.c"
+    },
+    {
+      "symbol": "sub_0040484A",
+      "module": "cryostasis",
+      "source": "android/native/light_bounds.c"
+    },
+    {
+      "symbol": "sub_004076CB",
+      "module": "cryostasis",
+      "source": "android/native/quad_batch.c"
+    },
+    {
+      "symbol": "sub_004039D6",
+      "module": "cryostasis",
+      "source": "android/native/quad_batch.c"
+    },
+    {
+      "symbol": "sub_00403238",
+      "module": "cryostasis",
+      "source": "android/native/visible_models.c"
+    },
+    {
+      "symbol": "sub_004094B7",
+      "module": "cryostasis",
+      "source": "android/native/visible_models.c"
+    },
+    {
+      "symbol": "sub_0040AF0B",
+      "module": "cryostasis",
+      "source": "android/native/visible_models.c"
+    },
+    {
+      "symbol": "sub_00405ADD",
+      "module": "cryostasis",
+      "source": "android/native/contact_pairs.c"
+    },
+    {
+      "symbol": "sub_0040A59C",
+      "module": "cryostasis",
+      "source": "android/native/bone_palette.c"
+    },
+    {
+      "symbol": "sub_0040BEDD",
+      "module": "cryostasis",
+      "source": "android/native/id_search.c"
+    },
+    {
+      "symbol": "sub_0050AA60",
+      "module": "cryostasis",
+      "source": "android/native/id_search.c"
+    },
+    {
+      "symbol": "sub_0052C390",
+      "module": "cryostasis",
+      "source": "android/native/id_search.c"
+    },
+    {
+      "symbol": "sub_0052BBB0",
+      "module": "cryostasis",
+      "source": "android/native/model_loops.c"
+    },
+    {
+      "symbol": "sub_005722D0",
+      "module": "cryostasis",
+      "source": "android/native/model_loops.c"
+    },
+    {
+      "symbol": "sub_005E2F40",
+      "module": "cryostasis",
+      "source": "android/native/model_loops.c"
+    },
+    {
+      "symbol": "sub_00405A10",
+      "module": "cryostasis",
+      "source": "android/native/matrix_memo.c"
+    },
+    {
+      "symbol": "sub_004012A3",
+      "module": "cryostasis",
+      "source": "android/native/matrix_memo.c"
+    },
+    {
+      "symbol": "sub_004034EF",
+      "module": "cryostasis",
+      "source": "android/native/matrix_memo.c"
+    },
+    {
+      "symbol": "sub_00409BD3",
+      "module": "cryostasis",
+      "source": "android/native/matrix_memo.c"
+    },
+    {
+      "symbol": "sub_0040BD34",
+      "module": "cryostasis",
+      "source": "android/native/console_command.c"
+    },
+    {
+      "symbol": "sub_0060EA60",
+      "module": "cryostasis",
+      "source": "android/native/crt_small.c"
+    },
+    {
+      "symbol": "sub_0060E4A0",
+      "module": "cryostasis",
+      "source": "android/native/crt_small.c"
+    },
+    {
+      "symbol": "sub_00615994",
+      "module": "cryostasis",
+      "source": "android/native/crt_small.c"
+    },
+    {
+      "symbol": "sub_00525100",
+      "module": "cryostasis",
+      "source": "android/native/emitters.c"
+    },
+    {
+      "symbol": "sub_005335D0",
+      "module": "cryostasis",
+      "source": "android/native/emitters.c"
+    },
+    {
+      "symbol": "sub_00401186",
+      "module": "cryostasis",
+      "source": "android/native/mesh_ring.c"
+    },
+    {
+      "symbol": "sub_0040B794",
+      "module": "cryostasis",
+      "source": "android/native/mesh_ring.c"
+    },
+    {
+      "symbol": "sub_005E77A0",
+      "module": "cryostasis",
+      "source": "android/native/object_grid.c"
+    },
+    {
+      "symbol": "sub_00529C90",
+      "module": "cryostasis",
+      "source": "android/native/trigger_states.c"
+    },
+    {
+      "symbol": "sub_1817D840",
+      "module": "physxcore",
+      "source": "android/native/physx_query.c"
+    },
+    {
+      "symbol": "sub_004012CB",
+      "module": "cryostasis",
+      "source": "android/native/draw_technique.c"
+    },
+    {
+      "symbol": "sub_00407EB9",
+      "module": "cryostasis",
+      "source": "android/native/line_leaves.c"
+    },
+    {
+      "symbol": "sub_0040BDA2",
+      "module": "cryostasis",
+      "source": "android/native/line_leaves.c"
+    },
+    {
+      "symbol": "sub_004068E8",
+      "module": "cryostasis",
+      "source": "android/native/line_leaves.c"
+    },
+    {
+      "symbol": "sub_00575FA0",
+      "module": "cryostasis",
+      "source": "android/native/body_step.c"
+    },
+    {
+      "symbol": "sub_005E8090",
+      "module": "cryostasis",
+      "source": "android/native/sight_line.c"
+    },
+    {
+      "symbol": "sub_005E7B20",
+      "module": "cryostasis",
+      "source": "android/native/sight_line.c"
+    },
+    {
+      "symbol": "sub_00402685",
+      "module": "cryostasis",
+      "source": "android/native/shadow_box.c"
+    },
+    {
+      "symbol": "sub_004060A5",
+      "module": "cryostasis",
+      "source": "android/native/shadow_box.c"
+    },
+    {
+      "symbol": "sub_00408EE5",
+      "module": "cryostasis",
+      "source": "android/native/object_draw.c"
+    },
+    {
+      "symbol": "sub_0040680C",
+      "module": "cryostasis",
+      "source": "android/native/object_draw.c"
+    },
+    {
+      "symbol": "sub_0055AF40",
+      "module": "cryostasis",
+      "source": "android/native/models_ahead.c"
+    },
+    {
+      "symbol": "sub_0040B5B4",
+      "module": "cryostasis",
+      "source": "android/native/broken_models.c"
+    },
+    {
+      "symbol": "sub_00404DCC",
+      "module": "cryostasis",
+      "source": "android/native/sound_preload.c"
+    },
+    {
+      "symbol": "sub_004029DC",
+      "module": "cryostasis",
+      "source": "android/native/object_loops.c"
+    },
+    {
+      "symbol": "sub_00522750",
+      "module": "cryostasis",
+      "source": "android/native/object_loops.c"
+    },
+    {
+      "symbol": "sub_005608F0",
+      "module": "cryostasis",
+      "source": "android/native/object_loops.c"
+    },
+    {
+      "symbol": "sub_00407D6A",
+      "module": "cryostasis",
+      "source": "android/native/model_box.c"
+    },
+    {
+      "symbol": "sub_00538290",
+      "module": "cryostasis",
+      "source": "android/native/sphere_field.c"
+    },
+    {
+      "symbol": "sub_00402F7C",
+      "module": "cryostasis",
+      "source": "android/native/light_at.c"
+    },
+    {
+      "symbol": "sub_005D3E10",
+      "module": "cryostasis",
+      "source": "android/native/water_copy.c"
+    },
+    {
+      "symbol": "sub_00537180",
+      "module": "cryostasis",
+      "source": "android/native/field_scan.c"
+    }
+  ]
+}
