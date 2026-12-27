@@ -11,7 +11,7 @@
     "logTag": "Cryostasis",
     "storage": "Cryostasis",
     "github": "phys-winner/pc_decomp_csor",
-    "updates": false,
+    "updates": true,
     "languages": [
       "en",
       "ru"
