@@ -44,6 +44,7 @@ final class TouchInput {
     private int latched, pendingPulses, generation;
     private float anchorX, anchorY, moveX, moveY, stickX, stickY;
     private float radius = 60, gain = 2.2f, altGain = 1, density = 1;
+    private float lookScaleX = 1, lookScaleY = 1;
     private boolean invertY, acceleration = true, sprintByStick;
 
     TouchInput(Sink sink) { this.sink = sink; clear(); }
@@ -56,6 +57,14 @@ final class TouchInput {
     }
     void density(float value) { density = Math.max(.5f, Math.min(8, finite(value, 1))); }
     void acceleration(boolean enabled) { acceleration = enabled; }
+    /**
+     * Counts of this game for a finger's count that turns the camera 0.34 degrees, the rate of the BioShock ports.
+     * Without it the view turns 0.13-0.16 degrees sideways and 0.23-0.36 up, by the screen's shape and the mouse speed.
+     */
+    void lookScale(float horizontal, float vertical) {
+        lookScaleX = Math.max(.25f, Math.min(6, finite(horizontal, 1)));
+        lookScaleY = Math.max(.25f, Math.min(6, finite(vertical, 1)));
+    }
     void sprintByStick(boolean enabled) {
         sprintByStick = enabled;
         if (!enabled && sprint.active()) { sprint.reset(); send(0, 0); }
@@ -116,8 +125,8 @@ final class TouchInput {
         }
         if (looks[slot]) {
             float multiplier = ((held() & ALT) != 0 ? altGain : 1) * lookGain(slot, px - x[slot], py - y[slot], time);
-            dx = (px - x[slot]) * gain * multiplier;
-            dy = (py - y[slot]) * gain * multiplier * (invertY ? -1 : 1);
+            dx = (px - x[slot]) * gain * multiplier * lookScaleX;
+            dy = (py - y[slot]) * gain * multiplier * lookScaleY * (invertY ? -1 : 1);
         }
         x[slot] = px; y[slot] = py;
         send(dx, dy);

@@ -16,6 +16,18 @@ public final class TouchInputTest {
         if(!condition)throw new AssertionError(message);
     }
 
+    /** Finger look is calibrated per axis; the gyro brings its own calibration and the stick has none. */
+    private static void lookScale() {
+        Capture capture=new Capture();TouchInput input=new TouchInput(capture);input.configure(60,1,1,true);
+        input.lookScale(2,.5f);
+        input.down(1,100,100,0,TouchInput.LOOK,-1);input.move(1,110,120);
+        check(Math.abs(capture.lookX-20)<.001f&&Math.abs(capture.lookY+10)<.001f,"look scale per axis with inverted Y");
+        input.relativeLook(10,10);
+        check(Math.abs(capture.lookX-10)<.001f&&Math.abs(capture.lookY+10)<.001f,"the gyro is not scaled twice");
+        input.lookScale(Float.NaN,1000);input.move(1,120,121);
+        check(Math.abs(capture.lookX-10)<.001f&&Math.abs(capture.lookY+6)<.001f,"unusable scales are bounded");
+    }
+
     private static void gaugeTests() {
         check(GaugeZone.hit(120,860,2000,1000,86),"default dial centre uses screen-height fractions");
         check(!GaugeZone.hit(250,860,2000,1000,86),"outside the dial circle must miss");
@@ -237,6 +249,7 @@ public final class TouchInputTest {
         check(!aim.release(1,9100,true,3,1),"a weapon changed under the finger is not kept aiming");
         aim.press(1,0,0,9000,false,true,0,1);aim.cancel();
         check(!aim.release(1,9100,true,0,1),"a cancelled press is not a tap");
+        lookScale();
         Capture capture=new Capture();TouchInput input=new TouchInput(capture);input.configure(60,1,.5f,false);
         input.down(1,0,0,TouchInput.ALT,TouchInput.BUTTON,0);input.latch(TouchInput.ALT,true);input.up(1,0,0,100);
         check(capture.held==TouchInput.ALT&&!input.hasContacts(),"the kept aim stays held without a finger");

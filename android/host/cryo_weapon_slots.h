@@ -10,7 +10,7 @@
 #define CRYO_WEAPON_NONE  63
 #define CRYO_WEAPON_EMPTY (15u << 16 | (uint32_t)CRYO_WEAPON_NONE << 10)
 #define CRYO_WEAPON_TYPES_EMPTY UINT64_C(0x0FFFFFFFFFFFFFFF)
-enum { CRYO_WEAPON_NAMES = 109 };
+enum { CRYO_WEAPON_NAMES = 110 };
 
 typedef struct {
     int cache[CRYO_WEAPON_NAMES]; /* index in the table, -1 not looked up, -2 not in this table */
@@ -125,6 +125,7 @@ static inline int cryo_weapon_usable(cryo_weapon_reader *r, const char *names, c
  * to 1 on death and when the aim is refused). Bit 1: the script camera, which freezes the zoom instead.
  * Bit 2: an object in view takes the button, also a locked one that shows no hand (client.s reads use_picture only).
  * Bit 3: the weapon tracks lower the weapon themselves (bolt after a shot, reload) and the game aims again after it.
+ * Bit 4: a picture fills the screen, and only Use closes it.
  * Without the zoom variable bit 0 stays set: the aim then ends by the other rules only. */
 static inline unsigned cryo_weapon_aim(cryo_weapon_reader *r, const char *names, const void *values, uint32_t count)
 {
@@ -133,6 +134,7 @@ static inline unsigned cryo_weapon_aim(cryo_weapon_reader *r, const char *names,
     if (cryo_weapon_value(r, names, values, count, "extcameramode", 106, &scripted) && scripted != 0) state |= 2;
     if (cryo_weapon_value(r, names, values, count, "use.show", 105, &picture) && picture > 0) state |= 4;
     if (cryo_weapon_value(r, names, values, count, "weapon_forced_down", 108, &lowered) && lowered > 0) state |= 8;
+    if (cryo_weapon_value(r, names, values, count, "pics_mode", 109, &picture) && picture == 1) state |= 16;
     return state;
 }
 

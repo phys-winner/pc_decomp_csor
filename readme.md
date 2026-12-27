@@ -1,6 +1,6 @@
 # pc_decomp_csor
 
-**Version `0.1-dev`** · Experimental Android ARM64 port of Cryostasis: Sleep of Reason.
+**Version `0.1.1-dev`** · Experimental Android ARM64 port of Cryostasis: Sleep of Reason.
 The port recompiles the original Windows x86 code ahead of time and runs it on an
 Android Win32 compatibility layer. Its native Direct3D 10 renderer draws with
 OpenGL ES 3.2. Touch controls, gamepads, keyboard and mouse are supported.
@@ -107,7 +107,7 @@ The result is `build/apk/cryostasis.apk`. The release build also uses a local pe
 profile (`--pgo-use`, `--pgo-modules cryostasis,fmodex,physxcore`, `--lto-modules cryostasis`).
 `CRYO_BUILD_NAME` and `CRYO_BUILD_COMMIT` (a branch or commit, by default the current one) set
 the version shown in the launcher and in the game log. Release copies are named
-`pub/cryostasis-v-0.1-dev-<sha256-prefix>.apk`, with the first eight characters of the APK's
+`pub/cryostasis-v-0.1.1-dev-<sha256-prefix>.apk`, with the first eight characters of the APK's
 SHA-256, and have a companion `.apk.sha256` file.
 
 Many tests in `tests/` run the original code next to its native replacement. They need the

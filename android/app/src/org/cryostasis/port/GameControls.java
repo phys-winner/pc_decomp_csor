@@ -102,6 +102,7 @@ final class GameControls extends View implements SensorEventListener {
     private final float[] liveGyroOptions=new float[4],liveGyroState=new float[3];
     private boolean playing,editing,leftHanded,invertY,focused,gyroListening,gyroActive,gyroEnabled,gyroCinematic;
     private float gyroYawScale=1,gyroPitchScale=1;
+    private String loggedState;
     /** The three-line control owns the single radial menu. */
     private boolean touchEnabled=true,showUse=true,touchPrompts=true,promoClean,sprintByStick;
     private int menuId=-1,profile,profileOverride,gyroMode,sensorRotation=-1;
@@ -314,6 +315,9 @@ final class GameControls extends View implements SensorEventListener {
         if(!GameActivity.nativeGyroOptions(liveGyroOptions))
             GameActivity.nativeSetGyroOptions(gyroEnabled,gyroMode,gyroSensitivity);
         GameActivity.nativeTouchOptions(touchEnabled,touchPrompts);
+        String state="[touch] on-screen controls "+(touchEnabled?"on":"off")+", sensitivity "+sensitivity+", view "+getWidth()+"x"+getHeight()+
+            " density "+dp+", safe "+safe.toShortString()+(leftHanded?", left-handed":"");
+        if(!state.equals(loggedState)) { loggedState=state;SessionLog.note(state,null); }
         input.configure(60*scale*dp,cameraCounts(sensitivity)/dp,
             p==null?1:clamp(p.getFloat("touchAltSensitivity",1),.1f,3),invertY);
         input.density(dp);
@@ -1905,6 +1909,7 @@ final class GameControls extends View implements SensorEventListener {
         float pitch=Float.isFinite(liveGyroState[2])&&liveGyroState[2]>0?liveGyroState[2]:1;
         boolean changed=gyroCinematic!=cinematic||Math.abs(gyroYawScale-yaw)>.0001f||Math.abs(gyroPitchScale-pitch)>.0001f;
         gyroCinematic=cinematic;gyroYawScale=yaw;gyroPitchScale=pitch;
+        if(input!=null)input.lookScale(yaw,pitch);
         return changed;
     }
     boolean gyroAvailable() { return gyro!=null; }

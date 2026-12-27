@@ -7,6 +7,7 @@
 #include "cryo_aspect.h"
 #include "cryo_menu_patch.h"
 #include "cryo_config_keys.h"
+#include "cryo_bindings.h"
 #include <errno.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -294,6 +295,21 @@ static void ensure_menu_settings(const char *path)
         else void_log("[cryo] initialized missing in-game settings in config.cfg (%zu bytes)", size - before);
     }
     free(text);
+}
+
+/* The game folder may come without config.cfg, and the game has no values of its own for what is in it: no key is bound,
+ * the picture is 1024x768. The rest of the file (sound, brightness...) follows when the player leaves the options. */
+static int create_config(const char *path)
+{
+    static const char *const video[] = { "p.hardware = 0", "p.fluids = 0", "p.cloth = 0", "v.sx = 1024", "v.sy = 768",
+        "r.motionblur = 0", "r.cameramotionblur = 0", "r.shadermodel = 4", "r.antialiasing = 0", "c.mousespeed = 1.500000" };
+    char text[2048], name[32];
+    size_t n = 0;
+    for (size_t i = 0; i < sizeof video / sizeof *video; ++i) n += (size_t)snprintf(text + n, sizeof text - n, "@%s\r\n", video[i]);
+    for (int i = 0; i < CRYO_BIND_COUNT; ++i)
+        n += (size_t)snprintf(text + n, sizeof text - n, "@%s = %u\r\n", cryo_bind_name(i, name), cryo_bind_stock(i));
+    n += (size_t)snprintf(text + n, sizeof text - n, "@controls.zoom_as_use = 1\r\n");
+    return n < sizeof text && write_atomic(path, text, n);
 }
 
 static char *match_line_endings(const char *pattern, int crlf)
@@ -864,8 +880,6 @@ void cryo_prepare_game_tree(const char *game)
         configuration_root = profile_game;
     }
     if (path_join(path, sizeof path, configuration_root, "journal.cfg")) patch_file(path, comment_damaged_lines, NULL);
-    const char *potato = getenv("CRYO_POTATO");
-    if (potato && !strcmp(potato, "1")) goto scripts;
     if (!path_join(marker, sizeof marker, configuration_root, ".cryostasis-port")) return;
     if (!path_join(path, sizeof path, configuration_root, "config.cfg")) return;
     int stock = 0;
@@ -873,11 +887,16 @@ void cryo_prepare_game_tree(const char *game)
         /* A game played from its archive: the player's config.cfg starts as a copy of the archive's (a folder's is copied by the launcher). */
         extern uint8_t *void_files_read_game(const char *, size_t *);
         size_t size = 0;
+        errno = 0;
         char *text = (char *)void_files_read_game("config.cfg", &size);
+        int error = text ? 0 : errno;       /* a file that is there but cannot be read is not replaced */
         stock = text && write_atomic(path, text, size);
         free(text);
         if (stock) void_log("[cryo] config.cfg taken from the game archive");
+        else if (error == ENOENT && (stock = create_config(path)) != 0) void_log("[cryo] the game has no config.cfg: made one with the stock keys");
     }
+    const char *potato = getenv("CRYO_POTATO");
+    if (potato && !strcmp(potato, "1")) goto scripts;
     if (stock || !marker_present(marker)) {
         FILE *config = fopen(path, "rb");
         if (!config) {

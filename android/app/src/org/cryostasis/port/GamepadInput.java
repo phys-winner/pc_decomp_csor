@@ -76,6 +76,19 @@ final class GamepadInput {
         return false;
     }
 
+    /** Every input device as Android describes it, for the log: a phone may present parts of itself as a keyboard or gamepad. */
+    static String describe() {
+        StringBuilder text = new StringBuilder("[input] external device: " + externalInputAttached());
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device == null) continue;
+            text.append("\n[input] ").append(device.getName()).append(" sources=").append(Integer.toHexString(device.getSources()))
+                .append(" keyboard=").append(device.getKeyboardType()).append(device.isVirtual() ? " virtual" : "")
+                .append(isFingerprint(device) ? " fingerprint" : "").append(isGamepad(device) ? " gamepad" : "");
+        }
+        return text.toString();
+    }
+
     static boolean isGamepadEvent(InputEvent event) {
         return fromGamepad(event);
     }

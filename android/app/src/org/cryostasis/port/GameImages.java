@@ -56,6 +56,18 @@ final class GameImages {
         return result;
     }
 
+    /** The file names of assets/images/manifest.txt ("sha256  name" lines). */
+    static List<String> listed(String manifest) throws IOException {
+        List<String> names = new ArrayList<>();
+        for (String line : manifest.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            String[] row = line.trim().split(" +", 2);
+            if (row.length != 2 || !row[1].matches("[A-Za-z0-9_]+\\.(exe|dll)")) throw new IOException("bad images/manifest.txt");
+            names.add(row[1]);
+        }
+        return names;
+    }
+
     boolean needsWarning(String accepted) { return !mismatched.isEmpty() && !fingerprint.equals(accepted); }
 
     /** A file of the folder, whatever the case of its name. */

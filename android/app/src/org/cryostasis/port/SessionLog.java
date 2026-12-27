@@ -22,6 +22,7 @@ final class SessionLog {
     private static final String PREFERENCES = "session_log", REPORTED = "reported_exit";
     private static final int TRACE_LIMIT = 64 * 1024;
     private static boolean begun;
+    private static File current;
 
     private SessionLog() {}
 
@@ -31,6 +32,7 @@ final class SessionLog {
         File log = new File(data, LOG), previous = new File(data, "cryostasis-java.1.log"), older = new File(data, "cryostasis-java.2.log");
         if (previous.exists() && (!older.exists() || older.delete())) rename(previous, older);
         if (log.exists()) rename(log, previous);
+        current = log;
         String exit = previousExit(context);
         if (exit != null) append(previous, exit);
         StringBuilder header = new StringBuilder(header(context));
@@ -48,6 +50,16 @@ final class SessionLog {
     private static void rename(File from, File to) {
         if (!from.renameTo(to)) android.util.Log.w("BioShock", "log not moved: " + from + " -> " + to);
     }
+
+    /** One line for logcat and, once the session has begun, for the log the player can send. */
+    static synchronized void note(String text, Throwable error) {
+        if (error != null) text += "\n" + android.util.Log.getStackTraceString(error);
+        android.util.Log.w("Cryostasis", text);
+        if (current != null) append(current, text);
+    }
+
+    /** Where note() writes, for the player's message; null before begin(). */
+    static synchronized String path() { return current == null ? null : current.getAbsolutePath(); }
 
     static void append(File file, String text) {
         try (OutputStream out = new FileOutputStream(file, true)) {

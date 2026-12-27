@@ -7,6 +7,7 @@
 #include "input.h"
 #include "cryo_input_mode.h"
 #include "cryo_weapon_slots.h"
+#include "cryo_bindings.h"
 #include "cryo_aspect.h"
 #include "cryo_canvas.h"
 #include "gyro_camera.h"
@@ -71,6 +72,12 @@ static uint32_t touch_weapon_slots, touch_vehicle_flags;
 /* Script-backed Cryostasis number-key ownership; packed mask + selected key slot. */
 static uint32_t weapon_selection=CRYO_WEAPON_EMPTY;
 static int weapon_use_shown; /* the game offers Use for the object looked at */
+static uint32_t weapon_aim_state; /* cryo_weapon_aim */
+/* The game would take Use now. It goes by the picture alone, so also for a locked object, which shows no hand. */
+static int use_wanted(void)
+{
+    return __atomic_load_n(&weapon_use_shown, __ATOMIC_ACQUIRE) || (__atomic_load_n(&weapon_aim_state, __ATOMIC_ACQUIRE) & (4u | 16u));
+}
 static uint64_t weapon_types=CRYO_WEAPON_TYPES_EMPTY;
 static uint32_t weapon_ammo_state;
 static uint64_t weapon_sample_at;
@@ -78,7 +85,7 @@ static uint64_t weapon_sample_at;
 static uint32_t level_unloads;
 static int weapon_select_pending=-1;
 static uint64_t weapon_select_context;
-static uint32_t weapon_key_release_vk;
+static uint8_t weapon_key_release;
 static uint64_t weapon_key_release_at;
 /* Weapon mailbox request waiting for the VM-owned pump; a preview is shown. */
 static uint32_t weapon_pending;
@@ -489,6 +496,21 @@ static uint32_t key_message_vk(uint32_t vk)
     return vk >= 0xA0 && vk <= 0xA5 ? 0x10 + (vk - 0xA0) / 2 : vk == 0x0C ? 0x0D : vk;
 }
 
+/* The scan code alone, which is all that the game's own polling reads. */
+static void dik_locked(uint32_t dik, int down)
+{
+    dik_down[dik] = down ? 0x80 : 0;
+    if (down) (touch_dispatch ? touch_key_latched : dik_latched)[dik] = 0x80;
+    ring_push(&key_ring, dik, down ? 0x80u : 0u);
+}
+
+/* From the top, so that left and right Shift, Ctrl and Alt come before the neutral ones. 0: no such virtual key. */
+static uint32_t dik_to_vk(uint32_t dik)
+{
+    for (uint32_t vk = 255; vk && dik; --vk) if (void_vk_to_dik(vk) == dik) return vk;
+    return 0;
+}
+
 static void key_locked(uint32_t vk, int down)
 {
     int was = vk_down[vk];
@@ -501,11 +523,7 @@ static void key_locked(uint32_t vk, int down)
 #endif
     if (down && !was) vk_toggle[vk] ^= 1;
     uint32_t dik = void_vk_to_dik(vk);
-    if (dik) {
-        dik_down[dik] = down ? 0x80 : 0;
-        if (down) (touch_dispatch ? touch_key_latched : dik_latched)[dik] = 0x80;
-        ring_push(&key_ring, dik, down ? 0x80u : 0u);
-    }
+    if (dik) dik_locked(dik, down);
     if (vk == 0xA0 || vk == 0xA1) vk_down[0x10] = vk_down[0xA0] | vk_down[0xA1];
     if (vk == 0xA2 || vk == 0xA3) vk_down[0x11] = vk_down[0xA2] | vk_down[0xA3];
     if (vk == 0xA4 || vk == 0xA5) vk_down[0x12] = vk_down[0xA4] | vk_down[0xA5];
@@ -733,6 +751,17 @@ int void_input_physical_mouse(int source, int action, int buttons, float rel_x, 
         if (changed & (1 << b)) void_input_mouse_button(b, (new_mask >> b) & 1);
     if (notches != 0.f) void_input_mouse_wheel((int)notches * 120);
     return 1;
+}
+
+/* The keys of the player's config.cfg, sampled in play; the port's own set until then and outside of play. */
+static cryo_bindings play_bindings;
+static int play_bindings_read;
+static const cryo_bindings *bindings_locked(void)
+{
+    static cryo_bindings stock;
+    if (play_bindings_read && (touch_cursor_context & 3u) == 2u) return &play_bindings;
+    cryo_bind_stock_set(&stock);
+    return &stock;
 }
 
 static void pad_apply_keys_locked(uint8_t keys[256]);
@@ -1126,25 +1155,6 @@ static void touch_key_locked(uint32_t vk, int down)
     if (!physical_keys[vk]) key_locked(vk, down);
 }
 
-/* Cryostasis walks only from the DirectInput keyboard; it never polls the
- * virtual XInput pad the stick feeds. Mirror the stick as W/S/A/D edges
- * (y is up-positive) with hysteresis so a stick near a threshold does not
- * chatter. Bits: 0 W, 1 S, 2 A, 3 D. */
-static uint8_t touch_move_held;
-
-static void touch_move_keys_locked(float x, float y)
-{
-    static const uint8_t vk[4] = {'W', 'S', 'A', 'D'};
-    const float axis[4] = {y, -y, -x, x};
-    uint8_t want = 0;
-    for (int i = 0; i < 4; ++i)
-        if (axis[i] > ((touch_move_held >> i & 1u) ? 0.2f : 0.3f)) want |= (uint8_t)(1u << i);
-    uint8_t changed = want ^ touch_move_held;
-    for (int i = 0; i < 4; ++i)
-        if (changed >> i & 1u) touch_key_locked(vk[i], want >> i & 1u);
-    touch_move_held = want;
-}
-
 static void touch_button_locked(int button, int down)
 {
     touch_buttons[button] = down != 0;
@@ -1160,30 +1170,66 @@ static void touch_button_locked(int button, int down)
     if (ui || !physical_buttons[button]) mouse_button_locked(button, down);
 }
 
+/* What each bit of the touch mask (0-31) and each direction of the stick (32-35) holds down. The release has to match
+ * the press, although the bindings or the offer of Use may have changed in between. */
+static uint8_t touch_codes[36];
+static uint32_t touch_aim_presses;
+static uint8_t touch_aim_code, touch_aim_offered;
+
+static void touch_code_locked(unsigned source, uint8_t code, int down)
+{
+    if (!down) code = touch_codes[source];
+    touch_codes[source] = 0;
+    int shared = 0;
+    for (unsigned i = 0; code && i < sizeof touch_codes; ++i) shared |= touch_codes[i] == code;
+    if (down) touch_codes[source] = code;
+    if (!code || shared) return;
+    if (code >= CRYO_KEY_LMB && code <= CRYO_KEY_MMB) touch_button_locked(code - CRYO_KEY_LMB, down);
+    else if (code == CRYO_KEY_WHEEL_UP || code == CRYO_KEY_WHEEL_DOWN) {
+        if (down) touch_wheel_pending += code == CRYO_KEY_WHEEL_UP ? 120 : -120;
+    } else {
+        uint32_t dik = cryo_key_dik(code), vk = dik_to_vk(dik);
+        if (vk) touch_key_locked(vk, down);
+        else if (dik) dik_locked(dik, down);
+    }
+}
+
+/* Cryostasis walks only from the DirectInput keyboard; it never polls the
+ * virtual XInput pad the stick feeds. Mirror the stick as the movement keys
+ * (y is up-positive) with hysteresis so a stick near a threshold does not
+ * chatter. Bits: 0 forward, 1 backward, 2 left, 3 right. */
+static uint8_t touch_move_held;
+
+static void touch_move_keys_locked(float x, float y)
+{
+    const float axis[4] = {y, -y, -x, x};
+    uint8_t want = 0;
+    for (int i = 0; i < 4; ++i)
+        if (axis[i] > ((touch_move_held >> i & 1u) ? 0.2f : 0.3f)) want |= (uint8_t)(1u << i);
+    uint8_t changed = want ^ touch_move_held;
+    for (unsigned i = 0; i < 4; ++i)
+        if (changed >> i & 1u) touch_code_locked(32 + i, bindings_locked()->code[CRYO_ACT_FORWARD + i], want >> i & 1u);
+    touch_move_held = want;
+}
+
 static void touch_actions_locked(uint32_t mask)
 {
     uint32_t changed = touch_held ^ mask;
     for (unsigned bit = 0; bit < TOUCH_ACTION_BITS; ++bit) {
         if (!(changed & (1u << bit))) continue;
         int down = (mask & (1u << bit)) != 0;
-        if (bit < 2) touch_button_locked((int)bit, down);
-        else if (bit == 5 || bit == 6) {
-            if (down) touch_wheel_pending += bit == 5 ? 120 : -120;
-        } else {
-            /* Cryostasis binds: crouch is Left Ctrl (DIK 0x1D), sprint is
-             * Left Shift (DIK 0x2A). Aim and Use are the right mouse button. */
-            /* Weapon slots are the number keys (DIK 1..0), not the function
-             * keys this mask used for BioShock plasmids. */
-            static const uint8_t keys[32] = {
-                0,0,32,0xA2,0xA0,0,0,27,0x74,0x78,'7','9','0',
-                '1','2','3','4','5','6','8',0,0,0xA2,
-                'R','F',0,0,0,0,0,0,0
-            };
-            /* PICKER (27) owns the Java weapon gesture only; Shift would sprint. */
-            if (bit == 4 || bit == 23 || bit == 27)
-                void_log("[touch-key] bit=%u down=%d vk=%02X", bit, down, keys[bit]);
-            if (keys[bit]) touch_key_locked(keys[bit], down);
-        }
+        int action = cryo_bind_touch_action(bit);
+        if (action >= 0) {
+            const cryo_bindings *bound = bindings_locked();
+            uint8_t code = bound->code[action];
+            if (bit == 1) {
+                int offered = use_wanted();
+                code = cryo_bind_aim(bound, offered);
+                if (down) { touch_aim_code = code; touch_aim_offered = (uint8_t)offered; ++touch_aim_presses; }
+            }
+            if (bit == 4 || bit == 23) void_log("[touch-key] bit=%u down=%d code=%u", bit, down, down ? code : touch_codes[bit]);
+            touch_code_locked(bit, code, down);
+        } else if (bit == 7) touch_key_locked(27, down);
     }
     touch_held = mask;
 }
@@ -1308,11 +1354,115 @@ static void touch_observe_game(void)
                  snapshot[0], snapshot[1], snapshot[2], snapshot[3]);
 }
 
-static uint32_t weapon_aim_state;
 static void weapon_publish(uint32_t selection,uint64_t types)
 {
     __atomic_store_n(&weapon_types,types,__ATOMIC_RELEASE);
     __atomic_store_n(&weapon_selection,selection,__ATOMIC_RELEASE);
+}
+
+/* One line with the script variables that decide whether the game takes a press. */
+static void script_state_log(const char *what, const char *names, const void *values, uint32_t count)
+{
+    static const char *const wanted[] = { "lock_controls", "lock_player", "lock_player_use", "extcameramode", "movie_mode", "game_paused",
+        "use_picture", "use_locked", "use_zoom_state", "use.show", "weaponshowuse", "allow_use_zone", "allow_keepobj", "keep_obj",
+        "zoom_power", "playercurrentweapon" };
+    char line[512];
+    size_t n = 0;
+    line[0] = 0;
+    for (unsigned i = 0; i < sizeof wanted / sizeof *wanted && n < sizeof line - 48; ++i) {
+        float value;
+        int index = cryo_input_variable_index(names, count, wanted[i], -1);
+        if (index < 0) continue;
+        memcpy(&value, (const char *)values + (uint32_t)index * 4, 4);
+        n += (size_t)snprintf(line + n, sizeof line - n, " %s=%g", wanted[i], (double)value);
+    }
+    void_log("%s%s", what, line);
+}
+
+/* For the log of a player whose phone we do not have: does a press of the button or of the stick do anything? */
+extern int void_cryo_player_pose(float pos[3], float angle[2]) __attribute__((weak));
+static void input_diagnose(const char *names, const void *values, uint32_t count)
+{
+    static uint32_t presses;
+    static unsigned use_samples, use_logs, move_samples, move_logs;
+    static float start[3];
+    char what[96];
+    pthread_mutex_lock(&input_lock);
+    uint32_t pressed = touch_aim_presses;
+    unsigned code = touch_aim_code, offered = touch_aim_offered, held = touch_held >> 1 & 1u, stick = touch_move_held;
+    pthread_mutex_unlock(&input_lock);
+    if (pressed != presses) { presses = pressed; use_samples = 0; if (offered && use_logs < 60) ++use_logs, use_samples = 5; }
+    if (use_samples && (--use_samples == 4 || !use_samples)) {
+        snprintf(what, sizeof what, "[use] press %u code=%u held=%u %s", pressed, code, held, use_samples ? "now" : "after 0.5 s");
+        script_state_log(what, names, values, count);
+    }
+    float pos[3], angle[2];
+    if (!stick || !void_cryo_player_pose || !void_cryo_player_pose(pos, angle)) { move_samples = 0; return; }
+    if (!move_samples++) memcpy(start, pos, sizeof start);
+    if (move_samples != 20 || move_logs >= 20) return;
+    float moved = fabsf(pos[0] - start[0]) + fabsf(pos[1] - start[1]) + fabsf(pos[2] - start[2]);
+    if (moved >= 4.f && move_logs) return;      /* the first walk is logged in any case: the stick works there */
+    ++move_logs;
+    snprintf(what, sizeof what, "[move] stick %X held 2 s, moved %.1f, pos=%.0f,%.0f,%.0f", stick, (double)moved,
+             (double)pos[0], (double)pos[1], (double)pos[2]);
+    script_state_log(what, names, values, count);
+}
+
+/* The game polls the keys of config.cfg, so the port has to press those. One without a key gets one here: the game
+ * itself fills them only from config.cfg or from the button of its own options page. */
+static void bindings_sample(const char *names, const void *values, uint32_t values_at, uint32_t count)
+{
+    static cryo_bindings_reader reader;
+    static cryo_bindings logged;
+    static unsigned logs;
+    cryo_bindings now;
+    /* The options page left while a row waits for its new key: the exe would take the first press in the level for it
+     * (sub_46A8F0). A tap does that easily, as the page takes the left mouse button for a key too. */
+    const uint32_t waiting = 0x006DC7E8u;
+    if (void_vm_writable(waiting, 4) && MEM32(waiting)) {
+        uint32_t row = MEM32(waiting);
+        float mark = 0;
+        if (row >= values_at && row < values_at + count * 4u && void_vm_writable(row, 4)) memcpy(&mark, (const void *)ADDR(row), 4);
+        if (mark == CRYO_KEY_WAITING) MEM32(row) = 0;       /* no key, instead of a wait that never ends */
+        MEM32(waiting) = 0;
+        void_log("[bind] the wait for a new key ended with the menu");
+    }
+    memset(&now, 0, sizeof now);
+    cryo_bind_decode(&reader, names, values, count, &now);
+    uint32_t repaired = cryo_bind_repair(&now);
+    for (int act = 0; act < CRYO_ACT_COUNT; ++act) {
+        if (!(repaired >> act & 1u)) continue;
+        uint32_t at = values_at + (uint32_t)reader.index[act] * 4u, bits;
+        float value = now.code[act];
+        memcpy(&bits, &value, sizeof bits);
+        if (reader.index[act] >= 0 && void_vm_writable(at, 4)) MEM32(at) = bits;
+        else now.code[act] = 0;
+    }
+    pthread_mutex_lock(&input_lock);
+    play_bindings = now;
+    play_bindings_read = 1;
+    /* A stick held since before the first sample, or through a repair, goes over to the key that counts now. */
+    if ((touch_cursor_context & 3u) == 2u) for (unsigned i = 0; i < 4; ++i) {
+        if (!(touch_move_held >> i & 1u) || touch_codes[32 + i] == now.code[CRYO_ACT_FORWARD + i]) continue;
+        int dispatch = touch_dispatch;
+        touch_dispatch = (int)touch_epoch;
+        uint8_t before = touch_codes[32 + i];
+        touch_code_locked(32 + i, 0, 0);
+        if (cryo_key_dik(before) && !touch_keys[dik_to_vk(cryo_key_dik(before))]) touch_key_latched[cryo_key_dik(before)] = 0;
+        touch_code_locked(32 + i, now.code[CRYO_ACT_FORWARD + i], 1);
+        touch_dispatch = dispatch;
+    }
+    pthread_mutex_unlock(&input_lock);
+    if (logs >= 32 || (logs && !memcmp(&now, &logged, sizeof now))) return;
+    ++logs;
+    logged = now;
+    char line[640], name[32];
+    size_t n = 0;
+    line[0] = 0;
+    for (int i = 0; i < CRYO_BIND_COUNT && n < sizeof line - 48; ++i)
+        n += (size_t)snprintf(line + n, sizeof line - n, " %s=%u%s", cryo_bind_name(i, name) + 9, now.code[i],
+                              i < CRYO_ACT_COUNT && repaired >> i & 1u ? "(new)" : "");
+    void_log("[bind] %s zoom_as_use=%d%s", now.known ? "from the game" : "not found, own set", now.zoom_as_use, line);
 }
 
 /* Called only by the VM-owned pump; the script table is rebuilt with each level. */
@@ -1340,6 +1490,8 @@ static void weapon_sample_script(void)
                 use_logged=usable<0;
                 void_log("[touch] use icon: state variables %s",usable<0?"missing, icon off":"found");
             }
+            bindings_sample((const char *)ADDR(names),(const void *)ADDR(values),values,count);
+            input_diagnose((const char *)ADDR(names),(const void *)ADDR(values),count);
         }
     }
     __atomic_store_n(&weapon_use_shown,cryo_use_step(&use_hold,in_level,usable),__ATOMIC_RELEASE);
@@ -1720,9 +1872,33 @@ static uint16_t pad_context_locked(void)
     return (uint16_t)(pad_buttons & ~pad_stale);
 }
 
-static void pad_apply_keys_locked(uint8_t keys[256])
+/* What the gamepad holds down, in the player's own keys; 0 for a control at rest. */
+enum { PAD_CODES = 16 };
+static uint8_t pad_aim_code;
+static void pad_codes_locked(uint16_t live, uint8_t codes[PAD_CODES])
 {
     const int dead = 9000;
+    const cryo_bindings *bound = bindings_locked();
+    const struct { int on, action; } map[PAD_CODES - 1] = {
+        {pad_ly > dead, CRYO_ACT_FORWARD}, {pad_ly < -dead, CRYO_ACT_BACKWARD},
+        {pad_lx < -dead, CRYO_ACT_LEFT}, {pad_lx > dead, CRYO_ACT_RIGHT},
+        {live & 0x0020, CRYO_ACT_QSAVE}, {live & 0x0040, CRYO_ACT_RUN}, {live & 0x1000, CRYO_ACT_JUMP},
+        {live & 0x2000, CRYO_ACT_CROUCH}, {live & 0x4000, CRYO_ACT_RELOAD}, {live & 0x8000, CRYO_ACT_LIGHT},
+        {pad_right_trigger > 90, CRYO_ACT_FIRE},
+        /* D-pad up and R3 are Use, as LT. */
+        {(touch_cursor_context & 3u) == 2u && live & 0x0001, CRYO_ACT_USE},
+        {(touch_cursor_context & 3u) == 2u && live & 0x0080, CRYO_ACT_USE},
+        {live & 0x0200, CRYO_ACT_PREVIOUS}, {live & 0x0100, CRYO_ACT_NEXT},     /* a wheel step is made in pad_apply_mouse_locked */
+    };
+    for (int i = 0; i < PAD_CODES - 1; ++i) codes[i] = map[i].on ? bound->code[map[i].action] : 0;
+    /* One press stays one key, also when the offer of Use comes or goes meanwhile. */
+    if (pad_left_trigger <= 90) pad_aim_code = 0;
+    else if (!pad_aim_code) pad_aim_code = cryo_bind_aim(bound, use_wanted());
+    codes[PAD_CODES - 1] = pad_aim_code;
+}
+
+static void pad_apply_keys_locked(uint8_t keys[256])
+{
     if (!pad_present) return;
     const uint16_t pad_buttons = pad_context_locked();
     if (pad_in_menu) {
@@ -1733,21 +1909,15 @@ static void pad_apply_keys_locked(uint8_t keys[256])
         if (pad_buttons & 0x0008) pad_press(keys, 0xCD);
         return;
     }
-    if (pad_ly > dead) pad_press(keys, 0x11);
-    if (pad_ly < -dead) pad_press(keys, 0x1F);
-    if (pad_lx < -dead) pad_press(keys, 0x1E);
-    if (pad_lx > dead) pad_press(keys, 0x20);
-    if (pad_buttons & 0x0001) pad_press(keys, 0xC8);
-    if (pad_buttons & 0x0002) pad_press(keys, 0xD0);
-    if (pad_buttons & 0x0004) pad_press(keys, 0xCB);
-    if (pad_buttons & 0x0008) pad_press(keys, 0xCD);
+    /* The arrows have no use in play, unless the player walks with them. */
+    static const uint8_t arrows[4] = {121, 126, 123, 124};
+    for (int i = 0; i < 4; ++i)
+        if (pad_buttons >> i & 1u && !cryo_bind_taken(bindings_locked(), arrows[i])) pad_press(keys, cryo_key_dik(arrows[i]));
     if (pad_buttons & 0x0010) pad_press(keys, 0x01);
-    if (pad_buttons & 0x0020) pad_press(keys, 0x3F);
-    if (pad_buttons & 0x0040) pad_press(keys, 0x2A);
-    if (pad_buttons & 0x1000) pad_press(keys, 0x39);
-    if (pad_buttons & 0x2000) pad_press(keys, 0x1D);
-    if (pad_buttons & 0x4000) pad_press(keys, 0x13);
-    if (pad_buttons & 0x8000) pad_press(keys, 0x21);
+    uint8_t codes[PAD_CODES];
+    pad_codes_locked(pad_buttons, codes);
+    for (int i = 0; i < PAD_CODES; ++i)
+        if (cryo_key_dik(codes[i])) pad_press(keys, cryo_key_dik(codes[i]));
 }
 
 static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_t buttons[8])
@@ -1764,11 +1934,12 @@ static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_
     const uint16_t live = pad_context_locked();
     const int menu = pad_in_menu;
     if (menu && live & 0x1000) buttons[0] |= 0x80;
-    /* D-pad up and R3 are Use, as LT. The game binds Use to the right button (Controls.Use = 146), not to a key. */
-    if ((touch_cursor_context & 3u) == 2u && live & 0x0081) {
-        buttons[1] |= 0x80;
+    uint8_t codes[PAD_CODES];
+    pad_codes_locked(live, codes);
+    for (int i = 0; i < PAD_CODES; ++i)
+        if (codes[i] >= CRYO_KEY_LMB && codes[i] <= CRYO_KEY_MMB) buttons[codes[i] - CRYO_KEY_LMB] |= 0x80;
+    if (((touch_cursor_context & 3u) == 2u && live & 0x0081) || pad_left_trigger > 90)
         __atomic_store_n(&physical_aim_seen, 1, __ATOMIC_RELEASE);
-    }
     if (pad_look_ns != 0) {
         uint64_t dt = now - pad_look_ns;
         if (dt > UINT64_C(50000000)) dt = UINT64_C(50000000);
@@ -1790,17 +1961,16 @@ static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_
         }
     }
     pad_look_ns = now;
-    if (pad_right_trigger > 90) buttons[0] |= 0x80;
-    if (pad_left_trigger > 90) {
-        buttons[1] |= 0x80;
-        __atomic_store_n(&physical_aim_seen, 1, __ATOMIC_RELEASE);
-    }
     if (*dx || *dy || *dz || pad_right_trigger > 90 || pad_left_trigger > 90)
         void_input_cursor_source(0);
     wheel = (uint16_t)(pad_buttons & 0x0300);
     rose = (uint16_t)(wheel & ~pad_wheel_buttons);
-    if (rose & 0x0200) *dz += 120;
-    if (rose & 0x0100) *dz -= 120;
+    for (int i = 0; i < 2; ++i) {
+        if (!(rose & (i ? 0x0100 : 0x0200))) continue;
+        uint8_t code = bindings_locked()->code[i ? CRYO_ACT_NEXT : CRYO_ACT_PREVIOUS];
+        if (code == CRYO_KEY_WHEEL_UP) *dz += 120;
+        else if (code == CRYO_KEY_WHEEL_DOWN) *dz -= 120;
+    }
     pad_wheel_buttons = wheel;
 }
 
@@ -1833,7 +2003,7 @@ static __attribute__((unused)) int pad_set(int present, uint32_t buttons, uint32
         if (buttons || left_trigger > 90 || right_trigger > 90 || abs(lx) > 7373 || abs(ly) > 7373 ||
             abs(rx) > 8689 || abs(ry) > 8689) pad_active_ns = void_monotonic_ns();
     } else {
-        pad_pressed = 0; pad_left_peak = pad_right_peak = 0; pad_active_ns = 0;
+        pad_pressed = 0; pad_left_peak = pad_right_peak = 0; pad_active_ns = 0; pad_aim_code = 0;
     }
     /* A failed poll clears the gate 111299F0 (10DA333B); only WndProc case
      * WM_DEVICECHANGE (10DA290F) sets it again, as Windows does on arrival. */
@@ -1995,12 +2165,26 @@ static void touch_weapon_deliver(void)
     pthread_mutex_unlock(&input_lock);
 }
 
+static void code_input(uint8_t code, int down)
+{
+    uint32_t dik = cryo_key_dik(code), vk = dik_to_vk(dik);
+    if (code >= CRYO_KEY_LMB && code <= CRYO_KEY_MMB) void_input_mouse_button(code - CRYO_KEY_LMB, down);
+    else if (code == CRYO_KEY_WHEEL_UP || code == CRYO_KEY_WHEEL_DOWN) {
+        if (down) void_input_mouse_wheel(code == CRYO_KEY_WHEEL_UP ? 120 : -120);
+    } else if (vk) void_input_key(vk, down);
+    else if (dik) {
+        pthread_mutex_lock(&input_lock);
+        dik_locked(dik, down);
+        pthread_mutex_unlock(&input_lock);
+    }
+}
+
 static void touch_weapon_select_deliver(void)
 {
     if(!void_machine_is_owned||!void_machine_is_owned())return;
     uint64_t now=void_monotonic_ns();
-    if(weapon_key_release_vk&&(now>=weapon_key_release_at)) {
-        void_input_key(weapon_key_release_vk,0);weapon_key_release_vk=0;
+    if(weapon_key_release&&(now>=weapon_key_release_at)) {
+        code_input(weapon_key_release,0);weapon_key_release=0;
     }
     pthread_mutex_lock(&input_lock);
     int slot=weapon_select_pending;uint64_t context=weapon_select_context;
@@ -2009,12 +2193,12 @@ static void touch_weapon_select_deliver(void)
         weapon_select_pending=-1;slot=-1;
     }
     if(slot>=0)weapon_select_pending=-1;
+    uint8_t code=slot>=0?bindings_locked()->code[CRYO_ACT_WEAPON0+slot]:0;
     pthread_mutex_unlock(&input_lock);
     if(slot<0)return;
-    if(weapon_key_release_vk){void_input_key(weapon_key_release_vk,0);weapon_key_release_vk=0;}
-    uint32_t vk=slot==9?0x30u:0x31u+(uint32_t)slot;
-    /* Hold the original number-key binding across an input frame, then release it. */
-    void_input_key(vk,1);weapon_key_release_vk=vk;weapon_key_release_at=now+UINT64_C(50000000);
+    if(weapon_key_release){code_input(weapon_key_release,0);weapon_key_release=0;}
+    /* Hold the key of the slot across an input frame, then release it. */
+    code_input(code,1);weapon_key_release=code;weapon_key_release_at=now+UINT64_C(50000000);
 }
 
 #ifdef UT3_ANDROID_APP

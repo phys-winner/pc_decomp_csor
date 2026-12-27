@@ -25,6 +25,8 @@ public final class GameImagesTest {
         Files.delete(new File(game, "a.dll").toPath());
         try { GameImages.prepare(good, source, preparer, out); check(false, "missing file"); }
         catch (GameImages.Missing error) { check(error.getMessage().equals("a.dll"), error.getMessage()); }
+        check(GameImages.listed("ab12  PhysXCore.dll\n\n").toString().equals("[PhysXCore.dll]"), "names of the manifest");
+        try { GameImages.listed("ab12  ../x.dll\n"); check(false, "a path in the manifest"); } catch (IOException expected) { }
         System.out.println("GameImagesTest ok");
     }
 }

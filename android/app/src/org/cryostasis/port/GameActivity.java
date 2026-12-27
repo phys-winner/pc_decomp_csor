@@ -181,7 +181,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private File userdataFolder;
 
-    private void refuse(String message) {
+    private void refuse(String message) { refuse(message, null); }
+
+    /** The game does not start: the message for the screen, and the same with the cause for the session log. */
+    private void refuse(String message, Throwable cause) {
+        if (cause != null || !message.contentEquals(status.getText())) SessionLog.note("[start] refused: " + message, cause);
+        if (cause != null && SessionLog.path() != null) message += text("\nLog: ", "\nЖурнал: ") + SessionLog.path();
         status.setText(message);
         status.setVisibility(View.VISIBLE);
         if (launch != null) launch.failed(message);
@@ -385,11 +390,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             String have = new String(java.nio.file.Files.readAllBytes(stampFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
             if (stamp.equals(have)) return dir;
         }
-        String[] names = getAssets().list("images");
-        if (names == null || names.length == 0) return dir;
+        if (stamp == null) throw new IOException("images/manifest.txt is missing");
+        // The names come from our manifest: AssetManager.list() adds the system's own assets/images (framework-res.apk),
+        // and some firmware has folders there ("images/1080"), which cannot be opened as files.
+        java.util.List<String> names = GameImages.listed(stamp);
+        String[] visible = getAssets().list("images");
+        SessionLog.note("[images] unpacking " + names + ", Android lists " + java.util.Arrays.toString(visible), null);
+        names.add("manifest.txt");      // last: it marks the copy as complete
         byte[] buffer = new byte[65536];
         for (String name : names) {
-            if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || ".".equals(name) || "..".equals(name)) continue;
             File temporary = new File(dir, name + ".tmp");
             try (InputStream input = getAssets().open("images/" + name);
                  FileOutputStream output = new FileOutputStream(temporary)) {
@@ -1125,6 +1134,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             refuse("Не удалось создать папку пользовательских данных.");
             return;
         }
+        SessionLog.begin(this, userdata);
+        SessionLog.note(GamepadInput.describe(), null);
         String obbPath = obbDirectory != null ? obbDirectory.getAbsolutePath() : "";
         patchApplying = true;
         status.setText(text("Preparing the game files…", "Подготовка файлов игры…"));
@@ -1185,11 +1196,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (isFinishing()) return;
         if (patchError instanceof GameImages.Missing) {
             refuse(text("A file of the game is missing: " + patchError.getMessage() + ". Copy it from the PC game into the game folder, or choose the game data again in the launcher.",
-                "Не хватает файла игры: " + patchError.getMessage() + ". Скопируйте его из игры на ПК в папку игры или выберите данные игры в лаунчере заново."));
+                "Не хватает файла игры: " + patchError.getMessage() + ". Скопируйте его из игры на ПК в папку игры или выберите данные игры в лаунчере заново."), patchError);
             return;
         }
         if (patchError != null) {
-            refuse(text("Cannot prepare the game files: ", "Не удалось подготовить файлы игры: ") + patchError.getMessage());
+            refuse(text("Cannot prepare the game files: ", "Не удалось подготовить файлы игры: ") + patchError.getMessage(), patchError);
             return;
         }
         if (started || !surfaceReady) return;
@@ -1197,11 +1208,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         int error;
         File images;
         try {
-            SessionLog.begin(this, userdata);
             images = prepareImages();
             error = nativePortOverlay(gameLayer.getAbsolutePath(), false);
         } catch (IOException failure) {
-            refuse("Не удалось подготовить настройки игры: " + failure.getMessage());
+            refuse(text("Cannot unpack the files of the port: ", "Не удалось распаковать файлы порта: ") + failure.getMessage(), failure);
             return;
         }
         if (error == 0) {
@@ -1213,7 +1223,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             android.system.Os.setenv("CRYO_USERDATA_DETAILS", LauncherHooks.userdataDetails(userdataProfile), true);
             android.system.Os.setenv("CRYO_USERDATA_REDIRECT", LauncherHooks.migratedProfile(userdataProfile) ? "1" : "0", true);
         } catch (android.system.ErrnoException failure) {
-            refuse("Cannot configure userdata: " + failure.getMessage());
+            refuse("Cannot configure userdata: " + failure.getMessage(), failure);
             return;
         }
         if (error == 0) error = nativeStart(getAssets(), userdata.getAbsolutePath(), obbPath, images.getAbsolutePath(), renderer, getCacheDir().getAbsolutePath(), false, displayWidth, displayHeight);
