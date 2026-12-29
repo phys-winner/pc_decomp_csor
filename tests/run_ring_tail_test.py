@@ -41,10 +41,13 @@ static uint8_t *memory; static int lean; static struct { struct { uint32_t wait_
 #define glDeleteSync(a) ((void)0)
 #define glq_batch_pause() 0u
 #define glq_batch_resume(a) ((void)(a))
+#define glq_write_ring(...) abort()
+#define limited_ram() 0
+#define low_memory() 0
 #define void_machine_lend_begin() ((void)0)
 #define void_machine_lend_end() ((void)0)
 #define r10_now_ns() 0ull
-static struct { int buffer_storage; void (*BufferStorage)(unsigned, long, void *, unsigned); } caps;
+static struct { int buffer_storage, max_ubo, minor; void (*BufferStorage)(unsigned, long, void *, unsigned); } caps;
 static void storage(unsigned a, long size, void *p, unsigned f) { }
 static void *glMapBufferRange(unsigned a, long at, long size, unsigned f) { return memory; }
 """ + ring + slot + r"""
@@ -73,7 +76,7 @@ int main(int argc, char **argv)
             upload *u = &kept[next++ % KEEP];
             if (u->copy && u->generation + RING_REUSE >= ring_generation) { check(u); ++checked; }   /* still readable by queued draws */
             free(u->copy);
-            static uint8_t data[RING_SEGMENT];
+            static uint8_t data[RING_SEGMENT_MAX];
             unsigned kind = rnd() % 100;
             uint32_t bytes = kind < 40 ? 16 + rnd() % 4096 : kind < 70 ? 1 + rnd() % 60000 : kind < 71 ? 1 + rnd() % (RING_SEGMENT / 4) : 0;
             if (kind == 99 && !(rnd() & 63)) bytes = RING_SEGMENT;

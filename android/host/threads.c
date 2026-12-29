@@ -20,7 +20,9 @@
 #define TLS_SLOTS 1088
 #define STATIC_TLS_MODULES 64
 #define GUEST_STACK_DEFAULT (1u << 20)
-#define HOST_STACK_SIZE (32u << 20)
+/* Each lifted worker has both the game stack and a host stack. Reserving
+ * 32 MiB for each of seven pthreads crowded GPU mappings out of ARMv7 VA. */
+#define HOST_STACK_SIZE ((sizeof(void *) == 4 ? 12u : 32u) << 20)
 
 struct void_thread {
     void_regs regs;
@@ -2641,14 +2643,17 @@ WINAPI_EXPORT(K32, DuplicateHandle, 7)
     return 1;
 }
 
+extern uint32_t void_file_closing(uint32_t handle) __attribute__((weak));   /* files.c */
 WINAPI_EXPORT(K32, CloseHandle, 1)
 {
     uint32_t h = ARG(0);
     if (h == 0xFFFFFFFEu || h == 0xFFFFFFFFu) return 1;
+    uint32_t unsaved = void_file_closing ? void_file_closing(h) : 0;
     if (!void_handle_close(h)) {
         void_set_last_error(ERROR_INVALID_HANDLE_);
         return 0;
     }
+    if (unsaved) { void_set_last_error(unsaved); return 0; }
     return 1;
 }
 

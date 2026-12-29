@@ -5,8 +5,9 @@ public final class TouchInputTest {
         float moveX, moveY, lookX, lookY;
         int held;
         int submits;
-        @Override public void submit(float mx, float my, float lx, float ly, int mask) {
-            moveX=mx;moveY=my;lookX=lx;lookY=ly;held=mask;++submits;
+        boolean gyro;
+        @Override public void submit(float mx, float my, float lx, float ly, int mask, boolean sensor) {
+            moveX=mx;moveY=my;lookX=lx;lookY=ly;held=mask;gyro=sensor;++submits;
         }
         @Override public boolean stick(float x,float y) { return true; }
         @Override public void reset() { moveX=moveY=lookX=lookY=0;held=0; }
@@ -21,10 +22,14 @@ public final class TouchInputTest {
         Capture capture=new Capture();TouchInput input=new TouchInput(capture);input.configure(60,1,1,true);
         input.lookScale(2,.5f);
         input.down(1,100,100,0,TouchInput.LOOK,-1);input.move(1,110,120);
+        check(!capture.gyro,"finger look permits aim assist");
         check(Math.abs(capture.lookX-20)<.001f&&Math.abs(capture.lookY+10)<.001f,"look scale per axis with inverted Y");
+        input.down(2,200,100,0,TouchInput.MOVEMENT,0);input.move(2,260,100,10);input.latch(TouchInput.FIRE,true);
         input.relativeLook(10,10);
+        check(capture.gyro && capture.moveX > 0 && capture.held == TouchInput.FIRE,"gyro keeps movement and fire");
         check(Math.abs(capture.lookX-10)<.001f&&Math.abs(capture.lookY+10)<.001f,"the gyro is not scaled twice");
         input.lookScale(Float.NaN,1000);input.move(1,120,121);
+        check(!capture.gyro,"gyro marker does not leak into the next swipe");
         check(Math.abs(capture.lookX-10)<.001f&&Math.abs(capture.lookY+6)<.001f,"unusable scales are bounded");
     }
 

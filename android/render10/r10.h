@@ -1,6 +1,6 @@
 /* BioShock's native Direct3D 10 renderer: the D3DDrv10 package of Bioshock.exe talks to these objects
  * instead of d3d10.dll/dxgi.dll/d3dx10_33.dll, and they draw with Vulkan 1.1 (r10_vulkan.c) or
- * OpenGL ES 3.2 (r10_gles.c).  No Direct3D 9 code, no DXVK and no shader translator runs on the device:
+ * OpenGL ES 3.0+ (r10_gles.c).  No Direct3D 9 code, no DXVK and no shader translator runs on the device:
  * every shader of the game is a build-time library entry (tools/build_shaderlib10.py, r10_shaderlib.h).
  *
  * The objects are guest COM objects (com.h): 8 bytes of guest memory with the vtable VA and an index
@@ -260,13 +260,27 @@ typedef struct r10_element {
     uint32_t slot, offset, instanced, step;
 } r10_element;
 
+#define R10_VB_SLOTS 16
 typedef struct r10_layout {
     r10_object obj;
     r10_element el[32];
     uint32_t count;
     uint32_t slot_mask;          /* vertex buffer slots it reads */
     uint32_t hash;
+    uint32_t location_mask, instanced_mask, step[R10_VB_SLOTS];
 } r10_layout;
+
+/* Elements and their order are immutable. Preserve the last instance step for
+ * each slot, including step zero (still an instance stream for slicing). */
+static inline void r10_layout_note(r10_layout *l, const r10_element *e)
+{
+    l->slot_mask |= 1u << e->slot;
+    if (e->location < 16) l->location_mask |= 1u << e->location;
+    if (e->instanced) {
+        l->instanced_mask |= 1u << e->slot;
+        l->step[e->slot] = e->step;
+    }
+}
 
 typedef struct r10_query {
     r10_object obj;
@@ -281,7 +295,6 @@ typedef struct r10_query {
 #define R10_CB_SLOTS 14
 #define R10_SRV_SLOTS 128
 #define R10_SAMPLER_SLOTS 16
-#define R10_VB_SLOTS 16
 #define R10_RT_SLOTS 8
 
 typedef struct r10_stage_state {
@@ -385,6 +398,7 @@ typedef struct r10_backend {
     /* Recreates a texture's storage for its current `converted` state; contents become undefined and views
      * follow the new storage the next time they are bound. 0 on failure. */
     int (*resource_store)(r10_device *d, r10_resource *r);
+    int pack_reupload;           /* no compressed image copy on this GPU */
 } r10_backend;
 
 /* ------------------------------------------------------------------ converted texture pack (r10_pack.c) */
@@ -556,6 +570,7 @@ int r10_fps_diag_enabled(void);
 void r10_fps_record_actual_timestamp(uint64_t timestamp_ns);
 void r10_frame_presented(r10_device *d, const char *backend);
 /* GLES ring counters since the previous take. Other backends leave zeros. */
+void r10_gles_ring_report(uint64_t frame, uint64_t frames, uint64_t allocs, uint64_t reserved, uint64_t copied);
 void r10_gles_ring_take(uint64_t *allocs, uint64_t *alloc_bytes, uint64_t *copy_bytes,
                         uint64_t *switches, uint64_t *waits, uint64_t *wait_us, uint64_t *swap_us);
 uint64_t r10_now_ns(void);

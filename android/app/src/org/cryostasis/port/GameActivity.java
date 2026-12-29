@@ -76,6 +76,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                                               float vscroll, boolean pointerUi);
     static native void nativePower(int plugged, int present, int level, int scale, int status);
     static native boolean nativeTouch(float moveX, float moveY, float lookX, float lookY, int heldMask, long context);
+    private static native boolean nativeGyroTouch(float moveX, float moveY, float lookX, float lookY, int heldMask, long context);
+    private static boolean separateGyro = true;
+    static boolean submitTouch(float x, float y, float dx, float dy, int held, long context, boolean gyro) {
+        if (gyro && separateGyro) {
+            try { return nativeGyroTouch(x, y, dx, dy, held, context); }
+            catch (UnsatisfiedLinkError legacy) { separateGyro = false; } // Java-only rebuild with an older library
+        }
+        return nativeTouch(x, y, dx, dy, held, context);
+    }
     static native boolean nativeTouchStick(float x, float y, long context);
     static native boolean nativeTouchWeapon(int phase, int slot, long context);
     static native long nativeTouchDetails();
@@ -143,6 +152,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private SurfaceView gameSurface;
     private DisplayManager displayManager;
     private PortPreferences portPreferences;
+    private int defaultUiFull = 1;
     private boolean settingsRefreshPending;
     private boolean surfaceReady;
     private boolean started;
@@ -544,9 +554,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         case "fov": return movedOption(key, value, "fov", -10, 20, 0);
         case "weaponsize": return movedOption(key, value, "weapon_size", 100, 160, 130);
         case "ammocounter": return movedOption(key, value, "ammo_counter", 0, 1, 0);
-        case "uifull": return movedOption(key, value, "ui_full", 0, 1, 1);
+        case "uifull": return movedOption(key, value, "ui_full", 0, 1, defaultUiFull);
         case "gamegamma": return movedOption(key, value, "game_gamma", 0, 1, 1);
         case "iceopacity": return movedOption(key, value, null, 0, 100, 100);
+        case "gamepadspeed": return movedOption(key, value, null, 25, 250, 100);
+        case "aimassist": return movedOption(key, value, null, 0, 1, 0);
         case "touchweapongesture":
             if(value!=null) {
                 int mode=Integer.parseInt(value);
@@ -1000,6 +1012,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         launch = Launch.attach(this);
+        defaultUiFull = RenderScaleMigration.defaultUiFull(LauncherHooks.totalMemory(this));
         LauncherHooks.migrateRemovedMenuOptions(this);
         guestPinDefault();
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -1035,14 +1048,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         WindowManager.LayoutParams windowOptions = getWindow().getAttributes();
         windowOptions.preferredRefreshRate = fpsLimit();
-        windowOptions.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Build.VERSION.SDK_INT >= 28)
+            windowOptions.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(windowOptions);
         immersive();
         if (Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         root = new FrameLayout(this);
         root.setBackgroundColor(android.graphics.Color.BLACK);
-        root.setForceDarkAllowed(false);
+        if (Build.VERSION.SDK_INT >= 29) root.setForceDarkAllowed(false);
         gameSurface = new SurfaceView(this);
         gameSurface.getHolder().addCallback(this);
         root.addView(gameSurface);
@@ -1393,9 +1407,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         lastInputGamepad = gamepadSource;
         if (key == KeyEvent.KEYCODE_ENTER) android.util.Log.i("Cryostasis", "[input] dispatch Enter action=" + event.getAction());
         int vk = 0;
-        /* Android turns the side buttons of a mouse into these keys. In play that must not open the pause menu. */
-        if (started && (event.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE &&
-            (key == KeyEvent.KEYCODE_FORWARD || key == KeyEvent.KEYCODE_BACK && controls != null && controls.isPlaying())) return true;
+        // MotionEvent already delivers these buttons, including on the game's key binding page.
+        if (started && (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) &&
+            (key == KeyEvent.KEYCODE_FORWARD || key == KeyEvent.KEYCODE_BACK)) return true;
         if (key == KeyEvent.KEYCODE_BACK) {
             if (!started) {
                 if (event.getAction() == KeyEvent.ACTION_UP) back();

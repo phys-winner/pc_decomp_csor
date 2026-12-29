@@ -744,7 +744,7 @@ uint32_t r10_create_shader(r10_device *d, int type, uint32_t bytecode, uint32_t 
         }
     } else {
         const r10_lib_binding *b = (const r10_lib_binding *)r10_lib_at(s->lib->bindings);
-        uint32_t stage = (uint32_t)type * 160u;
+        uint32_t stage = (uint32_t)s->lib->type * 160u; /* GS expansions have VS bindings */
         for (uint32_t i = 0; i < s->lib->binding_count; ++i) {
             uint32_t n = b[i].binding - stage;
             if (n < 16) s->used_cb |= 1u << n;
@@ -805,7 +805,7 @@ uint32_t r10_create_layout(r10_device *d, uint32_t elements, uint32_t count, uin
                 el->offset = offset;
                 el->instanced = klass == 1;
                 el->step = step;
-                l->slot_mask |= 1u << slot;
+                r10_layout_note(l, el);
                 found = 1;
                 break;
             }

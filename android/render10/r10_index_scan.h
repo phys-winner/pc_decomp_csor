@@ -39,11 +39,11 @@ static inline void r10_index_scan(const uint8_t *p, uint32_t count, int wide, in
 #define R10_SAME(v) (v)
         if (wide) {
             R10_SCAN(vminq_u32, vmaxq_u32, vceqq_u32, R10_SAME, R10_SAME);
-            low = vminvq_u32(vminq_u32(l0, l1)); high = vmaxvq_u32(vmaxq_u32(h0, h1));
+            low = __builtin_reduce_min(vminq_u32(l0, l1)); high = __builtin_reduce_max(vmaxq_u32(h0, h1));
         } else {
             R10_SCAN(vminq_u16, vmaxq_u16, vceqq_u16, vreinterpretq_u16_u32, vreinterpretq_u32_u16);
-            low = vminvq_u16(vminq_u16(vreinterpretq_u16_u32(l0), vreinterpretq_u16_u32(l1)));
-            high = vmaxvq_u16(vmaxq_u16(vreinterpretq_u16_u32(h0), vreinterpretq_u16_u32(h1)));
+            low = __builtin_reduce_min(vminq_u16(vreinterpretq_u16_u32(l0), vreinterpretq_u16_u32(l1)));
+            high = __builtin_reduce_max(vmaxq_u16(vreinterpretq_u16_u32(h0), vreinterpretq_u16_u32(h1)));
             if (restart && low == 0xFFFFu) low = 0xFFFFFFFFu;       /* nothing but marks */
         }
 #undef R10_SAME

@@ -1,4 +1,4 @@
-/* The guest address space: one 4 GiB reservation, a Win32-style page map
+/* The guest address space: one reservation, a Win32-style page map
  * (64 KiB allocation granularity, reserve/commit, protection) and Win32 heaps
  * built on dlmalloc mspaces whose system memory comes from the same map.
  *
@@ -45,6 +45,10 @@ static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t host_pages = 1;        /* guest pages per host page: 1 (4 KiB) or 4 (16 KiB) */
 
 static uint32_t guest_user_top = GUEST_USER_TOP;
+#ifdef __arm__
+uint32_t void_guest_span;
+static int trim_large_blocks;
+#endif
 uint32_t void_vm_user_top(void) { return guest_user_top; }
 uint32_t void_vm_available(void)
 {
@@ -57,9 +61,11 @@ uint32_t void_vm_available(void)
 
 int void_guest_reserve(void)
 {
+#ifndef __arm__
     const char *large_address = getenv("PORT_OPTION_LARGE_ADDRESS_AWARE");
     guest_user_top = large_address && (!strcmp(large_address, "1") || !strcmp(large_address, "true"))
         ? 0xFFFE0000u : GUEST_USER_TOP;
+#endif
     long size = sysconf(_SC_PAGESIZE);
     if (size > (long)GUEST_PAGE && size <= (long)GUEST_GRANULARITY && !(size & (size - 1)))
         host_pages = (uint32_t)size / GUEST_PAGE;
@@ -67,6 +73,38 @@ int void_guest_reserve(void)
         void_log("[void] unsupported host page size %ld", size);
         return 0;
     }
+#ifdef __arm__
+    /* A 32-bit process shares its VA space with ART, libraries, thread stacks
+     * and GL. Reserve the largest contiguous guest arena that fits, leaving
+     * room for those host allocations. ARM32 has no large-address mode.
+     * Keep an extra granule below and above for ADDR_D and align the base. */
+    void *want = NULL;
+    /* A 32-bit process can have just 3 GiB of VA. If its largest hole
+     * is already down to 1 GiB at startup, leave more room for later
+     * GPU mappings. A 960 MiB arena exhausted mmap on Android 8.1 with
+     * almost half the guest window unused. */
+    long pages = sysconf(_SC_PHYS_PAGES);
+    int low_ram = pages > 0 && (uint64_t)pages * size <= (1u << 30);
+    const char *trim = getenv("CRYO_HEAP_TRIM");
+    trim_large_blocks = low_ram && !(trim && trim[0] == '0');
+    for (uint32_t span = 1536u << 20; span >= 512u << 20; span -= 64u << 20) {
+        if (low_ram && span <= (1024u << 20) && span > (768u << 20)) continue;
+        size_t bytes = span + 3 * GUEST_GRANULARITY;
+        void *raw = mmap(NULL, bytes, PROT_NONE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (raw == MAP_FAILED) continue;
+        uintptr_t base = ((uintptr_t)raw + 2 * GUEST_GRANULARITY - 1) & ~(uintptr_t)(GUEST_GRANULARITY - 1);
+        want = (void *)base;
+        g_mem_base = (ptrdiff_t)base;
+        void_guest_span = span;
+        guest_user_top = span - GUEST_GRANULARITY;
+        break;
+    }
+    if (!want) {
+        void_log("[void] no contiguous guest window: %s", strerror(errno));
+        return 0;
+    }
+#else
     void *want = (void *)(uintptr_t)VOID_GUEST_BASE;
     void *got = mmap(want, VOID_GUEST_SPAN, PROT_NONE,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -88,6 +126,7 @@ int void_guest_reserve(void)
             void_log("[void] no guard %s the guest window", side ? "above" : "below");
         }
     }
+#endif
     /* Null guard: the first 64 KiB are never allocatable, as on Windows. */
     granule_used[0] = 1;
     /* Synthetic thunk VAs: reserved, never accessible. */
@@ -667,6 +706,22 @@ int void_heap_free(uint32_t handle, uint32_t block)
         return 0;
     }
     MEM32(block - 4) = 0;
+#ifdef __arm__
+    /* A low-memory device can already be swapping before the first
+     * frame. Release whole pages of large temporary allocations now.
+     * Only the payload belongs to us, and only until mspace_free. */
+    if (trim_large_blocks && MEM32(block - 8) >= DEFAULT_GRANULARITY) {
+        uintptr_t page = (uintptr_t)host_pages * GUEST_PAGE;
+        uintptr_t start = (uintptr_t)GPTR(block);
+        size_t bytes = MEM32(block - 8);
+        size_t usable = mspace_usable_size(GPTR(block - 8));
+        if (usable >= 8 && bytes <= usable - 8) {
+            uintptr_t lo = (start + page - 1) & ~(page - 1);
+            uintptr_t hi = (start + bytes) & ~(page - 1);
+            if (hi > lo) madvise((void *)lo, hi - lo, MADV_DONTNEED);
+        }
+    }
+#endif
     mspace_free(h->space, GPTR(block - 8));
     return 1;
 }

@@ -10,6 +10,12 @@ final class RenderScaleMigration {
     static final String WEAK_SCALE = "0.4";
     static boolean weakPhone(long totalBytes) { return totalBytes > 0 && totalBytes < 3584L << 20; }
 
+    // Keep room for textures and the audio mixer on 1 GiB phones. An
+    // explicit choice in the profile or the old launcher still wins.
+    static int defaultUiFull(long totalBytes) {
+        return totalBytes > 0 && totalBytes <= (1536L << 20) ? 0 : 1;
+    }
+
     static boolean pending(String marker) { return !"1".equals(marker); }
 
     static double convert(String oldResolution, String oldScale, int screenHeight) {

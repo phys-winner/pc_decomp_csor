@@ -115,4 +115,28 @@ _Static_assert(sizeof(r10_token) == R10_TOKEN_SIZE, "token layout");
 extern const uint8_t *r10_lib;
 static inline const void *r10_lib_at(uint32_t offset) { return r10_lib + offset; }
 
+/* Decoded once per linked program. The library owns the immutable table.
+ * The only common uniform input is CB0. Keep unusual slots and immediate
+ * constants on the general path, without assuming a binding by stage. */
+enum { R10_NO_CB = -1, R10_CB_TABLE = -2 };
+typedef struct r10_gl_bindings {
+    const r10_lib_combined *textures;
+    uint16_t texture_count;
+    int16_t cb0;
+} r10_gl_bindings;
+
+static inline r10_gl_bindings r10_gl_decode_bindings(const r10_lib_shader *s)
+{
+    r10_gl_bindings out = { 0, 0, R10_NO_CB };
+    if (s && s->combined_count) {
+        out.textures = (const r10_lib_combined *)r10_lib_at(s->combined);
+        out.texture_count = s->combined_count;
+    }
+    if (s && s->ubo_count) {
+        const r10_lib_ubo *u = (const r10_lib_ubo *)r10_lib_at(s->ubos);
+        out.cb0 = s->ubo_count == 1 && u->slot == 0 ? u->binding : R10_CB_TABLE;
+    }
+    return out;
+}
+
 #endif

@@ -1,12 +1,12 @@
 /*
- * The Void ARM64 runtime header: a private copy of pcrecomp
+ * The Void ARM runtime header: a private copy of pcrecomp
  * runtime/recomp32/recomp_types.h (MIT, revision
  * 904ac3129d0c9d05efbeec19a1dce6abbe7f5d26, SHA-256
  * 3c0afef3412074932f0134af4462ec31c05402ccbe38d5692b38e9271bf687cf).
  *
  * The generated x86 C is unchanged; only what the macros expand to differs:
- *   - guest addresses live in one reserved 4 GiB host window at the constant
- *     VOID_GUEST_BASE, so ADDR() is a single add and needs no global load;
+ *   - guest addresses live in one reserved window, fixed at 4 GiB on ARM64,
+ *     sized at startup to fit a 32-bit process on ARMv7;
  *   - published flags, the shared x87 condition word and the exact int64 x87
  *     shadows are ordinary globals, swapped with the registers when the guest
  *     machine changes hands (the native32 model, without Windows TLS);
@@ -30,18 +30,27 @@
 #include <arm_neon.h>
 #endif
 
+#if defined(__arm__) && defined(__ANDROID__)
+#include <time.h>
+#else
 #if defined(_MSC_VER) || !defined(__aarch64__)
 #error "This header is the ARM64 runtime model; x86 builds use native/recomp_types.h"
+#endif
 #endif
 
 #define VOID_HIDDEN __attribute__((visibility("hidden")))
 
-/* The guest window. Every guest VA is an offset into it; the host reserves it
- * once at exactly this address (void_guest_reserve) and fails otherwise. */
+/* Every guest VA is an offset into the window allocated by void_guest_reserve. */
+#if defined(__arm__) && defined(__ANDROID__)
+#define VOID_GUEST_BASE ((uintptr_t)g_mem_base)
+extern VOID_HIDDEN uint32_t void_guest_span;
+#define VOID_GUEST_SPAN void_guest_span
+#else
 #ifndef VOID_GUEST_BASE
 #define VOID_GUEST_BASE 0x2000000000ull
 #endif
 #define VOID_GUEST_SPAN 0x100000000ull
+#endif
 
 /* ============================================================
  * Global Register Model
@@ -160,7 +169,7 @@ extern VOID_HIDDEN unsigned g_fpu_top_bias;
 extern VOID_HIDDEN uint8_t g_fpu_irregular;
 extern VOID_HIDDEN unsigned g_fpu_fast_limit;
 #endif
-#if !defined(__aarch64__) && !defined(RECOMP_GUEST_CPU)
+#if !defined(__aarch64__) && !defined(__arm__) && !defined(RECOMP_GUEST_CPU)
 /* Scalar PC adapters remove the platform guard and may predate this state.
  * Production ARM64 always uses the strong definition owned by core.c. */
 uint8_t g_fpu_c1 __attribute__((weak));
@@ -204,7 +213,7 @@ LIFT32_SLOW void lift32_tw_settle(void) {
  * SNaN instead of quieting it. No memory temporary or volatile slot is needed. */
 static inline double lift32_widen_float(float f) {
     double d = f;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__arm__)
     __asm__("" : "+w"(d));
 #else
     __asm__("" : "+x"(d));
@@ -511,12 +520,24 @@ void     recomp_set_seg(int sreg, uint32_t selector);
 #else
 #define RECOMP_MEM_QUAL volatile
 #endif
+/* x86 permits unaligned operands. ARMv7 paired and VFP loads require
+ * alignment even when ordinary word loads do not, so express it explicitly. */
+#ifdef __arm__
+#define GUEST_ALIGN __attribute__((aligned(1)))
+#else
+#define GUEST_ALIGN
+#endif
+typedef uint16_t guest_u16 GUEST_ALIGN;
+typedef uint32_t guest_u32 GUEST_ALIGN;
+typedef uint64_t guest_u64 GUEST_ALIGN;
+typedef float    guest_f32 GUEST_ALIGN;
+typedef double   guest_f64 GUEST_ALIGN;
 #define MEM8(addr)   (*(RECOMP_MEM_QUAL uint8_t  *)RECOMP_MEM_ADDR(addr))
-#define MEM16(addr)  (*(RECOMP_MEM_QUAL uint16_t *)RECOMP_MEM_ADDR(addr))
-#define MEM32(addr)  (*(RECOMP_MEM_QUAL uint32_t *)RECOMP_MEM_ADDR(addr))
-#define MEM64(addr)  (*(RECOMP_MEM_QUAL uint64_t *)RECOMP_MEM_ADDR(addr))
-#define MEMF(addr)   (*(RECOMP_MEM_QUAL float    *)RECOMP_MEM_ADDR(addr))
-#define MEMD(addr)   (*(RECOMP_MEM_QUAL double   *)RECOMP_MEM_ADDR(addr))
+#define MEM16(addr)  (*(RECOMP_MEM_QUAL guest_u16 *)RECOMP_MEM_ADDR(addr))
+#define MEM32(addr)  (*(RECOMP_MEM_QUAL guest_u32 *)RECOMP_MEM_ADDR(addr))
+#define MEM64(addr)  (*(RECOMP_MEM_QUAL guest_u64 *)RECOMP_MEM_ADDR(addr))
+#define MEMF(addr)   (*(RECOMP_MEM_QUAL guest_f32 *)RECOMP_MEM_ADDR(addr))
+#define MEMD(addr)   (*(RECOMP_MEM_QUAL guest_f64 *)RECOMP_MEM_ADDR(addr))
 #if defined(RECOMP_GUEST_CPU) && defined(RECOMP_GUEST_STATE_SEPARATE)
 /* Pointer and displacement, written into the build copies by tools/guest_address.py; the displacement is at most 0xFFFF either way.
  * The host adds it without the wrap at 4 GiB. A sum that wraps names the first or the last 64 KiB of the guest window: neither is ever
@@ -525,25 +546,25 @@ void     recomp_set_seg(int sreg, uint32_t selector);
 static inline __attribute__((always_inline)) char *recomp_pointer(uint32_t va)
 {
     char *pointer;
-    __asm__("" : "=r"(pointer) : "0"((uintptr_t)va | (uintptr_t)VOID_GUEST_BASE));
+    __asm__("" : "=r"(pointer) : "0"((uintptr_t)va + (uintptr_t)VOID_GUEST_BASE));
     __builtin_assume_separate_storage(pointer, &g_cpu);
     return pointer;
 }
 #define ADDR_D(va, d)   ((uintptr_t)(recomp_pointer((uint32_t)(va)) + (int32_t)(d)))
 #define MEM8_D(va, d)   (*(RECOMP_MEM_QUAL uint8_t  *)ADDR_D(va, d))
-#define MEM16_D(va, d)  (*(RECOMP_MEM_QUAL uint16_t *)ADDR_D(va, d))
-#define MEM32_D(va, d)  (*(RECOMP_MEM_QUAL uint32_t *)ADDR_D(va, d))
-#define MEM64_D(va, d)  (*(RECOMP_MEM_QUAL uint64_t *)ADDR_D(va, d))
-#define MEMF_D(va, d)   (*(RECOMP_MEM_QUAL float    *)ADDR_D(va, d))
-#define MEMD_D(va, d)   (*(RECOMP_MEM_QUAL double   *)ADDR_D(va, d))
+#define MEM16_D(va, d)  (*(RECOMP_MEM_QUAL guest_u16 *)ADDR_D(va, d))
+#define MEM32_D(va, d)  (*(RECOMP_MEM_QUAL guest_u32 *)ADDR_D(va, d))
+#define MEM64_D(va, d)  (*(RECOMP_MEM_QUAL guest_u64 *)ADDR_D(va, d))
+#define MEMF_D(va, d)   (*(RECOMP_MEM_QUAL guest_f32 *)ADDR_D(va, d))
+#define MEMD_D(va, d)   (*(RECOMP_MEM_QUAL guest_f64 *)ADDR_D(va, d))
 /* In a run of code that changes esp only by pushes, pops and constants all stack accesses go from _sp, esp at the start of the run. */
 #define ADDR_S(d)       ((uintptr_t)(_sp + (int32_t)(d)))
 #define MEM8_S(d)       (*(RECOMP_MEM_QUAL uint8_t  *)ADDR_S(d))
-#define MEM16_S(d)      (*(RECOMP_MEM_QUAL uint16_t *)ADDR_S(d))
-#define MEM32_S(d)      (*(RECOMP_MEM_QUAL uint32_t *)ADDR_S(d))
-#define MEM64_S(d)      (*(RECOMP_MEM_QUAL uint64_t *)ADDR_S(d))
-#define MEMF_S(d)       (*(RECOMP_MEM_QUAL float    *)ADDR_S(d))
-#define MEMD_S(d)       (*(RECOMP_MEM_QUAL double   *)ADDR_S(d))
+#define MEM16_S(d)      (*(RECOMP_MEM_QUAL guest_u16 *)ADDR_S(d))
+#define MEM32_S(d)      (*(RECOMP_MEM_QUAL guest_u32 *)ADDR_S(d))
+#define MEM64_S(d)      (*(RECOMP_MEM_QUAL guest_u64 *)ADDR_S(d))
+#define MEMF_S(d)       (*(RECOMP_MEM_QUAL guest_f32 *)ADDR_S(d))
+#define MEMD_S(d)       (*(RECOMP_MEM_QUAL guest_f64 *)ADDR_S(d))
 #define PUSH32_S(d, val) do { uint32_t _pv = (uint32_t)(val); esp -= 4; MEM32_S(d) = _pv; } while (0)
 #define POP32_S(d)      ({ uint32_t _v = MEM32_S(d); esp += 4; _v; })
 #define RECOMP_CALL_S(d, func)        RECOMP_CALL_WITH(func, PUSH32_S(d, RECOMP_RETADDR), RECOMP_FLAGS_OUT())
@@ -557,7 +578,7 @@ static inline __attribute__((always_inline)) char *recomp_pointer(uint32_t va)
 
 /* Set 32-bit values in memory (for rep stosd) */
 static inline void MEMSET32(void* dst, uint32_t val, uint32_t count) {
-    uint32_t* p = (uint32_t*)dst;
+    guest_u32* p = (guest_u32*)dst;
     for (uint32_t i = 0; i < count; i++) p[i] = val;
 }
 
@@ -1878,10 +1899,16 @@ static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_v
 /* RDTSC: the ARM64 virtual counter rescaled to the 3.4 GHz invariant TSC of
  * the processor in the CPUID table, so cycle budgets keep their PC length. */
 static inline uint64_t __rdtsc(void) {
+#ifdef __arm__
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 3400000000u + (uint64_t)t.tv_nsec * 17 / 5;
+#else
     uint64_t ticks, freq;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     return freq ? (uint64_t)(((unsigned __int128)ticks * 3400000000u) / freq) : ticks;
+#endif
 }
 
 /* ============================================================
@@ -2239,7 +2266,10 @@ extern volatile long g_mach_waiters;
     } } while (0)
 #endif
 
-#ifdef RECOMP_GUEST_CPU
+#if defined(RECOMP_GUEST_CPU) && defined(__arm__)
+#define RECOMP_BACKEDGE_QUIET() RECOMP_BACKEDGE()
+#define RECOMP_BACKEDGE_QUIET_CODE(run)
+#elif defined(RECOMP_GUEST_CPU)
 /* The same in a loop without calls (guest_address.fold). The opaque call of the hook makes the compiler store and load the guest registers
  * at every pass, although a hand-over gives this thread its state back unchanged: here the call is an asm without a memory effect, so a
  * loop keeps the registers in host registers. recomp_backedge_quiet saves and restores all of g_cpu, whatever is stored of it at that

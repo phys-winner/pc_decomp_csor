@@ -60,8 +60,8 @@ static void uf_quad(r10_device *d, GLuint from, GLuint fbo, int32_t w, int32_t h
     applied.valid = 0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color);
     glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    glDisablei(GL_BLEND, 0);
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gles_blend_on(0, 0);
+    gles_color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     if (clip_on) glDisable(GL_CLIP_DISTANCE0_EXT);
     glViewport(0, 0, w, h);
     gles_bind_texture_sampler(0, GL_TEXTURE_2D, from, 0, 1, 1);

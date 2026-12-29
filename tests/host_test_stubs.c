@@ -5,7 +5,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
+#include "../android/host/input.c"
 
 static char last_log[512];
 
@@ -23,12 +23,32 @@ void void_log(const char *fmt, ...)
     fprintf(stderr, "%s\n", last_log);
 }
 
-uint64_t void_monotonic_ns(void)
+static uint64_t now = UINT64_C(1000000000);
+uint64_t void_monotonic_ns(void) { return now; }
+void cryo_test_advance_ms(unsigned ms) { now += ms * UINT64_C(1000000); }
+
+/* The script detector publishes the mode. It has its own fixture. */
+void cryo_test_mode(int mode)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    pthread_mutex_lock(&input_lock);
+    cryo_publish_mode_locked(mode);
+    pthread_mutex_unlock(&input_lock);
 }
+
+float cryo_port_option(enum cryo_port_option option) { return 100.f; }
+int void_cryo_aspect_fix_enabled(void) { return 0; }
+void void_cryo_input_dimensions(int *w, int *h) { *w = 1280; *h = 720; }
+void void_cryo_canvas_dimensions(int *w, int *h) { *w = 1280; *h = 720; }
+const char *void_data_dir(void) { return "."; }
+uint8_t *void_files_read_game(const char *path, size_t *size) { abort(); }
+int void_vm_readable(uint32_t address, uint32_t size) { return 0; }
+int void_vm_writable(uint32_t address, uint32_t size) { return 0; }
+int cryo_ls_enabled;
+void cryo_ls_input(int a,int b,int c,int d) {}
+void cryo_ls_observe(int a,int b,int c,int d) {}
+void cryo_ls_present(int a,int b,int c,int d) {}
+int cryo_menu_patch_target(const char *relative) { abort(); }
+int cryo_menu_patch(const char *relative, char **text, size_t *size) { abort(); }
 
 uint32_t void_tick_ms(void)
 {

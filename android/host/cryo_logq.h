@@ -68,7 +68,7 @@ static void *logq_thread(void *argument)
         pthread_mutex_unlock(&q->lock);
         int error = logq_write(fd, text, n, offset);
         pthread_mutex_lock(&q->lock);
-        if (error) q->error = error;
+        if (error && !q->error) q->error = error;
         q->writing = 0;
         pthread_cond_broadcast(&q->idle);
     }
@@ -102,14 +102,19 @@ static int logq_put(logq *q, int fd, const char *text, size_t n, int64_t offset)
     return ok;
 }
 
-/* Everything put so far is in the file (page cache) when this returns 1. */
-static int logq_drain(logq *q)
+/* A read or seek may wait for pending writes. Only an explicit flush or
+ * retiring the descriptor acknowledges a deferred error from its writer. */
+static int logq_wait(logq *q, int acknowledge)
 {
     pthread_mutex_lock(&q->lock);
     while (q->used || q->writing) pthread_cond_wait(&q->idle, &q->lock);
+    int error = q->error;
+    if (acknowledge) q->error = 0;
     pthread_mutex_unlock(&q->lock);
-    return 1;
+    return error;
 }
+
+static int logq_drain(logq *q) { return !logq_wait(q, 0); }
 
 /* For a crash or the end of the process: waits at most ms, also when the crashed thread holds the lock, and only once. */
 static int logq_drain_limited(logq *q, int ms)

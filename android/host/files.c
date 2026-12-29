@@ -74,7 +74,7 @@ static void read_invalidate(void) { __atomic_add_fetch(&read_epoch, 1, __ATOMIC_
  * Do not put read_epoch or read_untracked_writes in this immutable snapshot. */
 static pthread_once_t file_options_once = PTHREAD_ONCE_INIT;
 static struct {
-    int ahead, open_cache, mobile_shaders, redirect, io_trace, bank_warm;
+    int ahead, open_cache, mobile_shaders, redirect, io_trace, bank_warm, save_gather, save_slow, open_fast, errors_sync;
     const char *legacy_language, *text_language, *voice_language;
 } file_options;
 static const char *launch_language(const char *name, const char *const *codes, size_t n,
@@ -93,6 +93,14 @@ static void file_options_init(void) {
     file_options.bank_warm = !v || strcmp(v, "0");
     v = getenv("CRYO_BANK_MAP");
     bank_map_on = !v || strcmp(v, "0");
+    v = getenv("CRYO_SAVE_GATHER");
+    file_options.save_gather = v && *v ? atoi(v) : 3;   /* 1 the writes of a save, 2 the questions for its slots, 4 write it both ways and compare */
+    v = getenv("CRYO_SAVE_TEST_SLOW");                  /* test: milliseconds of sleep after every 64 KB of a save */
+    file_options.save_slow = v ? atoi(v) : 0;
+    v = getenv("CRYO_ERRORS_ASYNC");   /* QA: compare just errors.log with the old open/write/close path. */
+    file_options.errors_sync = v && !strcmp(v, "0");
+    v = getenv("CRYO_OPEN_FAST");
+    file_options.open_fast = v && !strcmp(v, "1");
     v = getenv("CRYO_IO_TRACE");
     file_options.io_trace = v && !strcmp(v, "1");
     v = getenv("CRYO_OPEN_CACHE");
@@ -977,6 +985,7 @@ static int overlay_file_at(char *host, const char *rest, int cache_only)
     if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 24) void_log("[fix-layer] %s", rest);
     return 1;
 }
+#include "cryo_save_gather.h"
 
 /* Windows path (UTF-8) -> host path. *exists_parent reports whether every
  * component but the last exists (ERROR_PATH_NOT_FOUND vs FILE_NOT_FOUND);
@@ -984,6 +993,7 @@ static int overlay_file_at(char *host, const char *rest, int cache_only)
 static char *to_host_ex(const char *windows_path, int flags, int *parent_exists, int *leaf, char *normalized_out)
 {
     char norm[1024];
+    gather_sync();
     if (!windows_path || !normalize(windows_path, norm, sizeof norm)) return NULL;
     if (normalized_out) snprintf(normalized_out, 1024, "%s", norm);
     const mount_t *best = NULL;
@@ -1367,23 +1377,29 @@ typedef struct {
     int asset;            /* read-only game file: `position` is the file position, the descriptor's own is never used */
     int audio_trace;      /* audio_io_log applies */
     unsigned bank;        /* sound bank that is read ahead (cryo_bank_warm.h), or 0 */
-    int kept_log;         /* the descriptor may belong to kept_log below */
+    int kept_log;         /* n > 0: the descriptor may belong to kept_logs[n - 1] below */
     cryo_read_ahead ahead;
     int planned;          /* plain read of unchanging game data: asset_give_back() may have the descriptor */
     struct asset_blob *blob; /* the whole file is in memory and there is no descriptor yet: see file_real() */
+    uint32_t hits;        /* reads answered from memory that the statistics do not know yet: read_counted() */
+    uint64_t hit_bytes;
+    char *save_temp;      /* a save that is being written: the file that will get the name host_path, see save_commit() */
+    int save_check;       /* CRYO_SAVE_GATHER & 4: descriptor + 1 of the same save written piece by piece */
+    int lazy;             /* a save slot that nobody has looked into yet: opened at the first use, see file_real() */
     pthread_mutex_t lock;
 } file_t;
 
 #include "cryo_asset_cache.h"
 
-/* The descriptor of a handle; one that was served from memory so far opens the file now. */
+/* The descriptor of a handle; one that was served from memory so far, or not used at all, opens the file now. */
 static int file_real(file_t *f)
 {
     pthread_mutex_lock(&f->lock);
-    if (f->blob) {
+    if (f->blob || f->lazy) {
         do { f->fd = open(f->host_path, O_RDONLY | O_CLOEXEC); } while (f->fd < 0 && errno == EINTR);
-        asset_blob_put(f->blob);
+        if (f->blob) asset_blob_put(f->blob);
         __atomic_store_n(&f->blob, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&f->lazy, 0, __ATOMIC_RELEASE);
     }
     int fd = f->fd;
     pthread_mutex_unlock(&f->lock);
@@ -1497,13 +1513,15 @@ static int file_size(file_t *f, struct stat *st)
     return 0;
 }
 
-/* The engine opens render.log, appends one line and closes it about 1200 times per level load. Through FUSE that is
+/* The engine opens render.log (and errors.log), appends one line and closes it about 1200 times per level load. Through FUSE that is
  * about 2 ms a line, and each round also threw away the read-ahead of every open file. One descriptor outlives those
  * handles; one guest handle at a time uses it. The lines go through a queue with its own thread (cryo_logq.h,
  * CRYO_LOG_ASYNC=0: to the file at once), which a crash and the end of the process empty first. Any other use of the
  * file (delete, rename, copy, truncate, a reader) empties the queue and makes the record forget the file. */
 #include "cryo_logq.h"
-static struct {
+#define KEPT_LOGS 2
+static const char *const kept_log_names[KEPT_LOGS] = { "render.log", "errors.log" };   /* errors.log: about 80 lines per load */
+typedef struct {
     pthread_mutex_t lock;
     char *host;
     int fd;
@@ -1511,96 +1529,125 @@ static struct {
     int busy, off;
     int shared;             /* a second handle was open at the same time: no queue for this file, it may write too */
     off_t end;              /* the size of the file including what waits: asking the file would wait for the writer */
-} kept_log = { PTHREAD_MUTEX_INITIALIZER, NULL, -1, 0, 0, 0, 0, 0 };
-static logq kept_queue = LOGQ_INIT;
+    logq queue;
+} kept_log_t;
+#define KEPT_LOG_INIT { PTHREAD_MUTEX_INITIALIZER, NULL, -1, 0, 0, 0, 0, 0, LOGQ_INIT }
+static kept_log_t kept_logs[KEPT_LOGS] = { KEPT_LOG_INIT, KEPT_LOG_INIT };
 
-void void_files_log_flush(void) { logq_drain_limited(&kept_queue, 500); }
+void void_files_log_flush(void)
+{
+    gather_rescue();
+    for (int i = 0; i < KEPT_LOGS; ++i) logq_drain_limited(&kept_logs[i].queue, 500);
+}
+
+static int kept_log_index(const char *leaf)
+{
+    for (int i = 0; i < KEPT_LOGS; ++i) if (!strcasecmp(leaf, kept_log_names[i])) return i == 1 && file_options.errors_sync ? -1 : i;
+    return -1;
+}
 
 static int kept_log_owns(const file_t *f)
 {
-    return f->kept_log && __atomic_load_n(&kept_log.fd, __ATOMIC_ACQUIRE) == f->fd;
+    return f->kept_log && __atomic_load_n(&kept_logs[f->kept_log - 1].fd, __ATOMIC_ACQUIRE) == f->fd;
 }
 
 /* A busy descriptor stays with its handle, which then closes it as usual. */
-static void kept_log_drop(void)
+static void kept_log_drop(kept_log_t *k)
 {
-    int fd = kept_log.fd;
-    logq_drain(&kept_queue);
-    __atomic_store_n(&kept_log.fd, -1, __ATOMIC_RELEASE);
-    if (fd >= 0 && !kept_log.busy) close(fd);
-    kept_log.busy = 0;
-    free(kept_log.host);
-    kept_log.host = NULL;
+    int fd = k->fd;
+    logq_wait(&k->queue, 1);
+    __atomic_store_n(&k->fd, -1, __ATOMIC_RELEASE);
+    if (fd >= 0 && !k->busy) close(fd);
+    k->busy = 0;
+    free(k->host);
+    k->host = NULL;
 }
 
 static void kept_log_forget(const char *host)
 {
-    if (!host || __atomic_load_n(&kept_log.fd, __ATOMIC_ACQUIRE) < 0) return;
-    pthread_mutex_lock(&kept_log.lock);
-    size_t n = strlen(host);
-    if (kept_log.host && !strncasecmp(kept_log.host, host, n) && (!kept_log.host[n] || kept_log.host[n] == '/')) kept_log_drop();
-    pthread_mutex_unlock(&kept_log.lock);
+    for (kept_log_t *k = kept_logs; host && k < kept_logs + KEPT_LOGS; ++k) {
+        if (__atomic_load_n(&k->fd, __ATOMIC_ACQUIRE) < 0) continue;
+        pthread_mutex_lock(&k->lock);
+        size_t n = strlen(host);
+        if (k->host && !strncasecmp(k->host, host, n) && (!k->host[n] || k->host[n] == '/')) kept_log_drop(k);
+        pthread_mutex_unlock(&k->lock);
+    }
 }
 
 /* The kept descriptor for this open, at offset 0, or -1 for a normal open. */
-static int kept_log_take(const char *host, uint32_t access, int append)
+static int kept_log_take(kept_log_t *k, const char *host, uint32_t access, int append)
 {
     int fd = -1;
-    pthread_mutex_lock(&kept_log.lock);
-    if (!(access & 0x50000006u)) kept_log.off = 1;
-    if (kept_log.host && !strcmp(kept_log.host, host)) {
-        if (!append || kept_log.off || kept_log.access != access) kept_log_drop();
-        else if (!kept_log.busy && lseek(kept_log.fd, 0, SEEK_SET) == 0) {
-            fd = kept_log.fd;
-            kept_log.busy = 1;
+    pthread_mutex_lock(&k->lock);
+    if (!(access & 0x50000006u)) k->off = 1;
+    if (k->host && !strcmp(k->host, host)) {
+        if (!append || k->off || k->access != access) kept_log_drop(k);
+        else if (!k->busy && lseek(k->fd, 0, SEEK_SET) == 0) {
+            fd = k->fd;
+            k->busy = 1;
         } else {
-            logq_drain(&kept_queue);
-            kept_log.shared = 1;
+            logq_drain(&k->queue);
+            k->shared = 1;
         }
     }
-    pthread_mutex_unlock(&kept_log.lock);
+    pthread_mutex_unlock(&k->lock);
     return fd;
 }
 
-static void kept_log_keep(file_t *f, off_t size)
+/* 1: this open gets the kept descriptor, without a wait for the storage. */
+static int kept_log_waiting(const char *windows_path, uint32_t access)
 {
-    pthread_mutex_lock(&kept_log.lock);
-    if (!kept_log.off && !kept_log.host && (kept_log.host = strdup(f->host_path))) {
-        kept_log.access = f->granted_access;
-        kept_log.end = size;
-        kept_log.shared = 0;
-        kept_log.busy = 1;
-        f->kept_log = 1;
-        __atomic_store_n(&kept_log.fd, f->fd, __ATOMIC_RELEASE);
+    const char *name = windows_path ? strrchr(windows_path, '\\') : NULL;
+    int index = kept_log_index(name ? name + 1 : windows_path ? windows_path : "");
+    if (index < 0) return 0;
+    kept_log_t *k = &kept_logs[index];
+    pthread_mutex_lock(&k->lock);
+    int waiting = k->host && k->fd >= 0 && !k->busy && !k->shared && !k->off && k->access == access;
+    pthread_mutex_unlock(&k->lock);
+    return waiting;
+}
+
+static void kept_log_keep(int index, file_t *f, off_t size)
+{
+    kept_log_t *k = &kept_logs[index];
+    pthread_mutex_lock(&k->lock);
+    if (!k->off && !k->host && (k->host = strdup(f->host_path))) {
+        k->access = f->granted_access;
+        k->end = size;
+        k->shared = 0;
+        k->busy = 1;
+        f->kept_log = index + 1;
+        __atomic_store_n(&k->fd, f->fd, __ATOMIC_RELEASE);
     }
-    pthread_mutex_unlock(&kept_log.lock);
+    pthread_mutex_unlock(&k->lock);
 }
 
 /* For everything that looks at the file itself through the handle. */
 static void kept_log_sync(const file_t *f)
 {
-    if (f->kept_log && kept_log_owns(f)) logq_drain(&kept_queue);
+    if (kept_log_owns(f)) logq_drain(&kept_logs[f->kept_log - 1].queue);
 }
 
 /* A line of the log. The handle's position and the file's size are those of a finished write. */
 static ssize_t kept_log_write(file_t *f, const void *text, size_t n)
 {
+    kept_log_t *k = &kept_logs[f->kept_log - 1];
     ssize_t put = -1;
-    pthread_mutex_lock(&kept_log.lock);
+    pthread_mutex_lock(&k->lock);
     int owned = kept_log_owns(f);
-    off_t at = !owned ? -1 : fcntl(f->fd, F_GETFL) & O_APPEND ? kept_log.end : lseek(f->fd, 0, SEEK_CUR);
-    if (at >= 0 && !kept_log.shared && !f->keep_times && logq_put(&kept_queue, f->fd, text, n, at)) {
+    off_t at = !owned ? -1 : fcntl(f->fd, F_GETFL) & O_APPEND ? k->end : lseek(f->fd, 0, SEEK_CUR);
+    if (at >= 0 && !k->shared && !f->keep_times && logq_put(&k->queue, f->fd, text, n, at)) {
         lseek(f->fd, at + (off_t)n, SEEK_SET);
         put = (ssize_t)n;
     } else {
-        if (owned) logq_drain(&kept_queue);
+        if (owned) logq_drain(&k->queue);
         put = write(f->fd, text, n);
         int e = errno;
         at = lseek(f->fd, 0, SEEK_CUR) - (put > 0 ? put : 0);
         errno = e;
     }
-    if (owned && put > 0 && at + put > kept_log.end) kept_log.end = at + put;
-    pthread_mutex_unlock(&kept_log.lock);
+    if (owned && put > 0 && at + put > k->end) k->end = at + put;
+    pthread_mutex_unlock(&k->lock);
     return put;
 }
 
@@ -1608,18 +1655,108 @@ static ssize_t kept_log_write(file_t *f, const void *text, size_t n)
 static int kept_log_return(file_t *f)
 {
     if (!f->kept_log) return 0;
-    pthread_mutex_lock(&kept_log.lock);
-    int kept = kept_log.fd == f->fd;
-    if (kept) kept_log.busy = 0;
-    pthread_mutex_unlock(&kept_log.lock);
+    kept_log_t *k = &kept_logs[f->kept_log - 1];
+    pthread_mutex_lock(&k->lock);
+    int kept = k->fd == f->fd;
+    if (kept) k->busy = 0;
+    pthread_mutex_unlock(&k->lock);
     return kept;
+}
+
+/* The engine reads its files in pieces of a few bytes, 2.9 million in one load: the counters that all threads share are
+ * told every 1024 reads and at the end. With the file's lock. */
+static void read_counts_out(file_t *f)
+{
+    if (!f->hits) return;
+    cryo_ls_read_hits(f->hits, f->hit_bytes);
+    void_perf_add_calls(VOID_PERF_FILE_READ, f->hits, f->hit_bytes);
+    f->hits = 0;
+    f->hit_bytes = 0;
+}
+static inline void read_counted(file_t *f, uint32_t bytes)
+{
+    f->hit_bytes += bytes;
+    if (++f->hits >= 1024) read_counts_out(f);
+}
+
+static int save_busy;        /* one save at a time is written beside its slot */
+
+/* The game looks neither at the result of a write nor at that of the close. But it opens the finished .dat again, by name, for
+ * reading and writing, to fill in the number of steps for the loading bar (4 bytes at offset 4), and if that fails it runs its
+ * script process_unabletosave. So after a save that could not be written this one open fails. It also must not succeed: the
+ * four bytes would go into the old save.
+ * A fault of the game on that way out (sub_4ED700): it clears GAME_READY before it writes and forgets to set it again, and
+ * without it `exec` does nothing until the next good save or load. So it is set here, as it is when the file cannot be created. */
+#define GAME_READY 0x006BA120u
+/* The recovery path must still work when allocating the save buffer failed. */
+static struct { pthread_mutex_t lock; char path[4096 + 256]; int error; } save_failed = { PTHREAD_MUTEX_INITIALIZER, {0}, 0 };
+
+static void save_failed_set(const char *path, int error)
+{
+    pthread_mutex_lock(&save_failed.lock);
+    snprintf(save_failed.path, sizeof save_failed.path, "%s", path ? path : "");
+    save_failed.error = error;
+    pthread_mutex_unlock(&save_failed.lock);
+}
+
+static int save_failed_take(const char *path)
+{
+    pthread_mutex_lock(&save_failed.lock);
+    int error = save_failed.error && !strcmp(save_failed.path, path) ? save_failed.error : 0;
+    if (error) save_failed.error = 0;
+    pthread_mutex_unlock(&save_failed.lock);
+    return error;
+}
+
+/* The save is complete: it takes the place of the slot's file. After an error the slot keeps what it had. */
+static int save_commit(file_t *f)
+{
+    char *temp = __atomic_exchange_n(&f->save_temp, NULL, __ATOMIC_ACQ_REL);
+    if (!temp) return 0;
+    uint32_t pieces = 0, calls = 0;
+    int e = gather_end(f, &pieces, &calls);
+    /* A direct write after gather_stop can fail too. EFAULT only rejects the caller's buffer. */
+    if (!e && f->write_error != EFAULT) e = f->write_error;
+    if (f->save_check) {
+        int check = f->save_check - 1, whole = open(temp, O_RDONLY | O_CLOEXEC), same = whole >= 0;
+        static uint8_t a[65536], b[65536];
+        long long size = 0;
+        for (ssize_t n = 1; same && n > 0; size += n > 0 ? n : 0) {
+            n = pread(whole, a, sizeof a, size);
+            same = n >= 0 && pread(check, b, sizeof b, size) == n && !memcmp(a, b, (size_t)n);
+        }
+        if (whole >= 0) close(whole);
+        close(check);
+        f->save_check = 0;
+        void_log("[save] check of %s: %lld bytes, both ways %s", f->host_path, size, same ? "EQUAL" : "DIFFERENT");
+    }
+    const char *test = getenv("CRYO_SAVE_TEST_FAIL");                /* test: the name of a .dat that never can be written */
+    if (!e && test && *test && !strcasecmp(test, strrchr(f->host_path, '/') + 1)) e = ENOSPC;
+    /* Check for deferred errors (notably ENOSPC) before replacing the slot. */
+    if (!e && file_restore_kept_times(f)) e = errno;
+    while (!e && fdatasync(f->fd) < 0) {
+        if (errno != EINTR) e = errno;
+    }
+    /* FUSE may report a failed flush only on the last close. Even a failed
+     * close consumes the fd on Android, so never retry or close it twice. */
+    if (close(f->fd) < 0 && !e) e = errno;
+    f->fd = -1;
+    if (!e && rename(temp, f->host_path)) e = errno;
+    if (e) { f->write_error = e; unlink(temp); save_failed_set(f->host_path, e); }
+    if (cryo_pl_save_written) cryo_pl_save_written(f->host_path, -1, f->opened_ns, e);
+    __atomic_store_n(&save_busy, 0, __ATOMIC_RELEASE);
+    void_log("[save] %s: %u writes gathered into %u%s%s", f->host_path, pieces, calls, e ? ", FAILED, the old file stays: " : "", e ? strerror(e) : "");
+    free(temp);
+    return e;
 }
 
 static void file_destroy(void_object *o)
 {
     file_t *f = (file_t *)o->data;
     pthread_mutex_lock(&f->lock);
+    read_counts_out(f);
     if (f->blob) { asset_blob_put(f->blob); f->blob = NULL; }
+    save_commit(f);
     if (f->fd >= 0 && !f->std_stream) {
         file_restore_kept_times(f);
         if (kept_log_return(f)) goto released;
@@ -1654,16 +1791,62 @@ static uint32_t file_handle(int fd, const char *host_path, int std_stream)
     return void_handle_new(o);
 }
 
-static file_t *file_get(uint32_t h)
+/* The object alone. What a gathered file holds back is not in the file yet. */
+static file_t *file_peek(uint32_t h)
 {
     void_object *o = void_handle_get(h, VOID_OBJ_FILE);
     return o ? (file_t *)o->data : NULL;
+}
+
+static file_t *file_get(uint32_t h)
+{
+    file_t *f = file_peek(h);
+    if (gather_is(f)) gather_sync();
+    if (f && __atomic_load_n(&f->lazy, __ATOMIC_ACQUIRE)) file_real(f);
+    return f;
+}
+
+/* From here on every write goes to the file at once: its descriptor or a mapping of it is in other hands. */
+static void gather_stop(file_t *f)
+{
+    if (!gather_is(f)) return;
+    int e = gather_end(f, NULL, NULL);
+    if (e) f->write_error = e;
+}
+
+/* The storage may be slow (0.7 s for one large write on a phone): the other guest threads run meanwhile. */
+static void gather_write_out(uint32_t h)
+{
+    uint32_t retained = void_handle_dup(h);   /* another thread may close the handle meanwhile */
+    void_blocking_begin();
+    gather_sync();
+    if (file_options.save_slow) usleep((useconds_t)file_options.save_slow * 1000);
+    void_blocking_end();
+    if (retained) void_handle_close(retained);
+}
+
+/* CloseHandle, before it lets go of the file: 0, or the error of a save that could not be written. */
+uint32_t void_file_closing(uint32_t h)
+{
+    void_object *o = void_handle_get(h, VOID_OBJ_FILE);
+    file_t *f = o ? o->data : NULL;
+    if (!f || !__atomic_load_n(&f->save_temp, __ATOMIC_ACQUIRE)) return 0;
+    /* A duplicated handle can still write. Only the last close publishes the slot.
+     * file_destroy also commits if the last reference is internal to the host. */
+    if (o->refs > 1) return 0;
+    uint32_t retained = void_handle_dup(h);
+    void_blocking_begin();
+    int e = save_commit(f);
+    void_blocking_end();
+    if (retained) void_handle_close(retained);
+    return e ? void_errno_to_win32(e) : 0;
 }
 
 int void_file_host_fd(uint32_t h)
 {
     __atomic_store_n(&read_untracked_writes, 1, __ATOMIC_SEQ_CST);
     file_t *f = file_get(h);
+    if (f) gather_stop(f);
     return f ? file_real(f) : -1;
 }
 
@@ -1890,7 +2073,7 @@ static int save_leaf_path(const char *normalized, const char *host, const char *
     const char *name = normalized + sizeof prefix - 1;
     if (!*name || strchr(name, '\\') || strchr(name, '/') || strstr(name, "..")) return 0;
     size_t n = strlen(name), e = strlen(ext);
-    if (n <= e || strcasecmp(name + n - e, ext) || n - e >= leaf_size) return 0;
+    if (n <= e || n >= leaf_size || strcasecmp(name + n - e, ext)) return 0;
     const char *slash = strrchr(host ? host : "", '/');
     if (!slash || (size_t)(slash - host) >= directory_size) return 0;
     memcpy(directory, host, (size_t)(slash - host));
@@ -1934,6 +2117,32 @@ static int save_pair_eligible(const char *normalized)
     char directory[2], leaf[256];
     return save_leaf_path(normalized, "/save", ".dat", directory, sizeof directory, leaf, sizeof leaf) ||
            save_leaf_path(normalized, "/save", ".bmp", directory, sizeof directory, leaf, sizeof leaf);
+}
+
+/* A save slot's .dat that is written from the start: the descriptor of the file beside it, -1 with errno, or -2: open it
+ * the ordinary way. */
+static int save_open(const char *normalized, const char *host, uint32_t access_wanted, uint32_t disposition, uint32_t flags, char **temp, int *existed)
+{
+    char directory[4096], leaf[256], path[4200];
+    struct stat st;
+    if (!(file_options.save_gather & 1) || access_wanted != 0x40000000u || disposition != 2u || (flags & 0xE6000000u) ||
+        !save_leaf_path(normalized, host, ".dat", directory, sizeof directory, leaf, sizeof leaf)) return -2;
+    int there = !lstat(host, &st);
+    if (there && !S_ISREG(st.st_mode)) { errno = EACCES; return -1; }
+    if (there ? access(host, W_OK) : errno != ENOENT) return -1;
+    if (__atomic_exchange_n(&save_busy, 1, __ATOMIC_ACQ_REL)) { errno = EBUSY; return -1; }
+    snprintf(path, sizeof path, "%s/saving.tmp", directory);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0664);
+    int e = errno;
+    if (fd >= 0 && !(*temp = strdup(path))) { close(fd); unlink(path); fd = -1; e = ENOMEM; }
+    if (fd < 0) {
+        __atomic_store_n(&save_busy, 0, __ATOMIC_RELEASE);
+        errno = e;
+        return -1;   /* A failed temporary open must never fall back to truncating the slot. */
+    }
+    *existed = there;
+    save_failed_set(NULL, 0);
+    return fd;
 }
 
 /* Returns 1 with the slot's own file in `selected` when the requested name is the wrong one. */
@@ -2127,15 +2336,16 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     if (!host) { *error = ERROR_PATH_NOT_FOUND_; return WIN_INVALID_HANDLE; }
     const char *leaf_name = strrchr(host, '/');
     int log_append = 0;
-    if (user_config && leaf_name && !strcasecmp(leaf_name + 1, "render.log")) {
+    int log_index = user_config && leaf_name ? kept_log_index(leaf_name + 1) : -1;
+    if (log_index >= 0) {
         log_append = write && (disposition == OPEN_ALWAYS_ || disposition == OPEN_EXISTING_) &&
                      !(flags & FILE_FLAG_DELETE_ON_CLOSE_);
-        int kept = kept_log_take(host, access, log_append);
+        int kept = kept_log_take(&kept_logs[log_index], host, access, log_append);
         if (kept >= 0) {
             uint32_t h = file_handle(kept, host, 0);
             file_t *f = file_get(h);
             f->granted_access = access;
-            f->kept_log = 1;
+            f->kept_log = log_index + 1;
             free(host);
             *error = disposition == OPEN_ALWAYS_ ? ERROR_ALREADY_EXISTS_ : 0;
             return h;
@@ -2163,8 +2373,33 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     int known_regular = open_cache_on() && plain_read && immutable_asset(host) && !directory_written(host) && slash &&
         listing_lookup(parent, slash + 1, known_name, sizeof known_name, &known_kind, 0) == 1 &&
         known_kind == DT_REG;
+    /* Every autosave asks three times for every slot from 100 on whether its .save exists: open, and close at once.
+     * The answer needs no open file; a caller that reads gets it at the first call with the handle. */
+    char save_dir[4096], save_name[256];
+    if ((file_options.save_gather & 2) && plain_read && !replacement && !(flags & 0xE6000000u) &&
+        save_leaf_path(normalized, host, ".save", save_dir, sizeof save_dir, save_name, sizeof save_name)) {
+        struct stat slot;
+        if (!stat(host, &slot) && S_ISREG(slot.st_mode) && (slot.st_mode & 0444)) {
+            uint32_t h = file_handle(-1, host, 0);
+            file_t *f = file_peek(h);
+            f->granted_access = access;
+            f->ahead_regular_readonly = 1;
+            f->lazy = 1;
+            save_pair_record(normalized, host);
+            free(host);
+            *error = 0;
+            return h;
+        }
+    }
     /* Open first: OPEN_ALWAYS/CREATE_ALWAYS still report an existing file. */
     int existed = 0, created = 0, fd = -1;
+    char *save_temp = NULL;
+    int beside = write ? save_open(normalized, host, access, disposition, flags, &save_temp, &existed) : -2;
+    int beside_error = beside == -1 ? errno : 0;
+    if (write && disposition == 3 && (access & 0xC0000000u) == 0xC0000000u && (beside_error = save_failed_take(host))) {
+        beside = -1;
+        if (void_vm_writable(GAME_READY, 1) && !MEM8(GAME_READY)) MEM8(GAME_READY) = 1;
+    }
     if (known_regular && !replacement && !flags_special && asset_cache_on()) {
         asset_opened(host);
         asset_blob *b = asset_blob_find(host);
@@ -2178,7 +2413,10 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         }
         if (fd < 0) fd = asset_take(host);
     }
-    if (fd >= 0) {
+    if (beside > -2) {
+        fd = beside;
+        errno = beside_error;
+    } else if (fd >= 0) {
         /* Opened ahead of the game. */
     } else if (oflags & O_CREAT) {
         if (!(oflags & O_EXCL)) {
@@ -2223,8 +2461,10 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         return WIN_INVALID_HANDLE;
     }
     if (write || created) listing_forget(parent);
-    uint32_t h = file_handle(fd, host, 0);
+    /* Keep the already allocated destination until rename, even under memory pressure. */
+    uint32_t h = file_handle(fd, save_temp ? NULL : host, 0);
     file_t *f = file_get(h);
+    if (save_temp) f->host_path = host;
     f->granted_access = access;
     f->is_dir = is_dir;
     f->ahead_regular_readonly = stat_ok && S_ISREG(st.st_mode) && (oflags & O_ACCMODE) == O_RDONLY;
@@ -2240,20 +2480,31 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         if (bank_map_on && f->asset) f->bank = bank;
     }
     if (flags & FILE_FLAG_DELETE_ON_CLOSE_) f->delete_on_close = 1;
-    if (log_append && stat_ok && S_ISREG(st.st_mode)) kept_log_keep(f, st.st_size);
+    if (log_append && stat_ok && S_ISREG(st.st_mode)) kept_log_keep(log_index, f, st.st_size);
+    if (save_temp) {
+        gather_begin(f, fd);
+        if (file_options.save_gather & 4) {
+            char path[4200];
+            snprintf(path, sizeof path, "%s.check", save_temp);
+            f->save_check = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0664) + 1;
+            if (f->save_check) unlink(path);
+        }
+        __atomic_store_n(&f->save_temp, save_temp, __ATOMIC_RELEASE);
+    }
     if (replacement && plain_read) {
         static unsigned shader_reads;
         if (__atomic_fetch_add(&shader_reads, 1, __ATOMIC_RELAXED) < 8)
             void_log("[port-overlay] read %s -> %s", normalized, host);
     }
     VLOG("[void] CreateFile(%s) -> %s handle %08X", path, host, h);
-    free(host);
+    if (!save_temp) free(host);
     *error = (existed && (disposition == CREATE_ALWAYS_ || disposition == OPEN_ALWAYS_)) ? ERROR_ALREADY_EXISTS_ : 0;
     return h;
 }
 
 #define K32 "kernel32.dll"
 
+void void_machine_offer_audio(void);   /* threads.c */
 static uint32_t create_file_guest(char *path)
 {
     /* Still on the guest machine: boundary state never takes the file mutex. */
@@ -2277,8 +2528,13 @@ static uint32_t create_file_guest(char *path)
         char *known = to_host_ex(path, RESOLVE_OVERLAY | RESOLVE_CACHED_ONLY, &parent_ok, &leaf, cached_norm);
         int missing = known && !leaf;
         /* In memory whole: neither a system call nor a hand-over of the machine. */
-        asset_blob *b = known && leaf && !flags && asset_cache_on() && immutable_asset(known) && !directory_written(known) ?
-            asset_blob_cleared(known) : NULL;
+        /* The engine asks twice for every texture and model whether it exists (open, close) before it opens it to read, and
+         * always passes FILE_ATTRIBUTE_NORMAL: attributes and access hints mean nothing for a file that is there.
+         * CRYO_OPEN_FAST=0: only opens without any flag, and a waiting descriptor goes the long way. */
+        int plain = known && leaf && !(file_options.open_fast ? flags & 0xE7FF0000u : flags) && asset_cache_on() &&
+            immutable_asset(known) && !directory_written(known);
+        asset_blob *b = plain ? asset_blob_cleared(known) : NULL;
+        int back = plain && !b && file_options.open_fast ? asset_take_back(known) : -1;
         if (b) {
             asset_opened(known);
             uint32_t h = file_from_blob(known, access, b);
@@ -2286,6 +2542,21 @@ static uint32_t create_file_guest(char *path)
             void_perf_add(VOID_PERF_FILE_OPEN, void_perf_now_ns() - start, 0);
             io_trace("open*", path, start, start, void_perf_now_ns(), 0);
             free(path);
+            if (file_options.open_fast) void_machine_offer_audio();
+            void_set_last_error(0);
+            return h;
+        }
+        if (back >= 0) {
+            uint32_t h = file_handle(back, known, 0);
+            file_t *f = file_peek(h);
+            f->granted_access = access;
+            f->ahead_regular_readonly = 1;
+            f->planned = f->asset = file_is_asset(f);
+            free(known);
+            void_perf_add(VOID_PERF_FILE_OPEN, void_perf_now_ns() - start, 0);
+            io_trace("open*", path, start, start, void_perf_now_ns(), 0);
+            free(path);
+            void_machine_offer_audio();   /* the long way gives the machine away, the sound relied on that */
             void_set_last_error(0);
             return h;
         }
@@ -2301,14 +2572,16 @@ static uint32_t create_file_guest(char *path)
             return WIN_INVALID_HANDLE;
         }
     }
-    void_blocking_begin();
+    int waits = !file_options.open_fast || !kept_log_waiting(path, access);
+    if (waits) void_blocking_begin();
     uint32_t h = create_file(path, access, disposition, flags, &error);
     if (disposition != OPEN_EXISTING_ || (access & 0x50000006u)) {
         file_t *opened = h == WIN_INVALID_HANDLE ? NULL : file_get(h);
         if (!opened || !kept_log_owns(opened)) read_invalidate();
     }
     uint64_t io_end = void_perf_now_ns();
-    void_blocking_end();
+    if (waits) void_blocking_end();
+    else void_machine_offer_audio();
     uint64_t open_end = void_perf_now_ns();
     void_perf_add(VOID_PERF_FILE_OPEN, open_end - start, 0);
     io_trace(h == WIN_INVALID_HANDLE ? "miss" : "open", path, start, io_end, open_end, 0);
@@ -2383,10 +2656,8 @@ static int blob_read(file_t *f, uint32_t buffer, uint32_t size, uint32_t read_ou
     uint32_t n = at >= b->size ? 0 : size < b->size - (uint32_t)at ? size : b->size - (uint32_t)at;
     if (n) memcpy(GPTR(buffer), b->data + at, n);
     if (!overlapped) f->position += n;
+    read_counted(f, n);
     pthread_mutex_unlock(&f->lock);
-    cryo_ls_readfile();
-    cryo_ls_read_hit(n);
-    void_perf_add(VOID_PERF_FILE_READ, 0, n);
     if (read_out) MEM32(read_out) = n;
     if (overlapped) { MEM32(overlapped) = 0; MEM32(overlapped + 4) = n; }
     return 1;
@@ -2401,17 +2672,12 @@ static int read_ahead_hit(file_t *f, uint32_t buffer, uint32_t size)
     if (hit) {
         memcpy(GPTR(buffer), f->ahead.data + (size_t)(f->position - f->ahead.start), size);
         f->ahead.next = f->position += size;
+        read_counted(f, size);
     }
     pthread_mutex_unlock(&f->lock);
-    if (hit) {
-        cryo_ls_readfile();
-        cryo_ls_read_hit(size);
-        void_perf_add(VOID_PERF_FILE_READ, 0, size);
-    }
     return hit;
 }
 
-void void_machine_offer_audio(void);   /* threads.c */
 /* A read of a sound bank that is mapped (cryo_bank_warm.h), at the file position. 0: not possible, read as usual. */
 static int read_bank_map(file_t *f, uint32_t buffer, uint32_t size, uint32_t *count)
 {
@@ -2618,8 +2884,37 @@ static uint32_t write_release_size(void)
 WINAPI_EXPORT(K32, WriteFile, 5)
 {
     uint32_t h = ARG(0), buffer = ARG(1), size = ARG(2), written_out = ARG(3), overlapped = ARG(4);
+    file_t *f = file_peek(h);
+    if (f && f->save_check && void_vm_readable(buffer, size)) {
+        off_t at = overlapped ? (off_t)MEM32(overlapped + 8) | ((off_t)MEM32(overlapped + 12) << 32) : 0;
+        if ((overlapped ? pwrite(f->save_check - 1, GPTR(buffer), size, at) : write(f->save_check - 1, GPTR(buffer), size)) < 0)
+            void_log("[save] check: %s", strerror(errno));
+    }
+    if (gather_is(f) && size && size <= GATHER_SIZE / 4 && !overlapped && !f->keep_times && void_vm_readable(buffer, size)) {
+        int kept = gather_put(f, GPTR(buffer), size);
+        if (!kept) {
+            CRYO_LS_SCOPE(CLS_WRITE, GATHER_SIZE);
+            uint64_t start = void_perf_now_ns();
+            read_invalidate();
+            gather_write_out(h);
+            uint64_t end = void_perf_now_ns();
+            if (file_peek(h) != f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }   /* closed meanwhile */
+            io_trace("write", f->host_path, start, end, end, GATHER_SIZE);
+            kept = gather_put(f, GPTR(buffer), size);
+        }
+        if (kept) {
+            int e = errno;
+            if (written_out) MEM32(written_out) = kept > 0 ? size : 0;
+            if (kept < 0) { f->write_error = e; void_set_last_error(void_errno_to_win32(e)); }
+            return kept > 0;
+        }
+    }
     CRYO_LS_SCOPE(CLS_WRITE, size);
-    file_t *f = file_get(h);
+    if (gather_is(f)) {
+        gather_sync();
+        int failed = gather_failed(f);
+        if (failed) { f->write_error = failed; void_set_last_error(void_errno_to_win32(failed)); return 0; }
+    }
     if (written_out) MEM32(written_out) = 0;
     if (!f || f->is_dir) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
     if (f->std_stream) {
@@ -2645,9 +2940,15 @@ WINAPI_EXPORT(K32, WriteFile, 5)
         put = pwrite(fd, GPTR(buffer), size, offset);
     } else {
         put = log_line ? kept_log_write(f, GPTR(buffer), size) : write(fd, GPTR(buffer), size);
+        while (put >= 0 && (size_t)put != size && gather_is(f)) {      /* a save, and the storage is full: ask for the reason */
+            ssize_t more = write(fd, (const uint8_t *)GPTR(buffer) + put, size - (size_t)put);
+            if (more > 0) put += more;
+            else if (!more || errno != EINTR) { if (!more) errno = EIO; put = -1; }
+        }
     }
     int e = errno;
     if (put > 0 && !overlapped && !log_line) write_end_note(f, fd);
+    if (put < 0 && e != EFAULT && gather_is(f)) gather_fail(f, e);
     if (!log_line) read_invalidate();
     if (blocking) { void_blocking_end(); close(fd); }
     if (io_start) {
@@ -2669,11 +2970,13 @@ static off_t file_seek(file_t *f, int64_t distance, int whence)
     if (!f->packed && !f->asset) {
         off_t result;
         if (whence == SEEK_END && f->kept_log) {
-            pthread_mutex_lock(&kept_log.lock);
-            if (kept_log_owns(f) && !kept_log.shared) { distance += kept_log.end; whence = SEEK_SET; }
-            pthread_mutex_unlock(&kept_log.lock);
+            kept_log_t *k = &kept_logs[f->kept_log - 1];
+            pthread_mutex_lock(&k->lock);
+            if (kept_log_owns(f) && !k->shared) { distance += k->end; whence = SEEK_SET; }
+            pthread_mutex_unlock(&k->lock);
         }
         result = lseek(f->fd, (off_t)distance, whence);
+        if (f->save_check) lseek(f->save_check - 1, (off_t)distance, whence);
         pthread_mutex_unlock(&f->lock);
         return result;
     }
@@ -2697,7 +3000,12 @@ static off_t file_seek(file_t *f, int64_t distance, int whence)
 
 WINAPI_EXPORT(K32, SetFilePointer, 4)
 {
-    file_t *f = file_get(ARG(0));
+    file_t *f = file_peek(ARG(0));
+    if (gather_is(f) && !ARG(1) && !ARG(2) && ARG(3) == 1) {   /* "where am I": the engine asks while it writes a save */
+        int64_t at = gather_tell(f);
+        if (at >= 0 && at < 0xFFFFFFFFll) { void_set_last_error(0); return (uint32_t)at; }
+    }
+    f = file_get(ARG(0));
     if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0xFFFFFFFFu; }
     int64_t distance = ARG(2) ? (int64_t)(((uint64_t)MEM32(ARG(2)) << 32) | ARG(1)) : (int64_t)(int32_t)ARG(1);
     int whence = ARG(3) == 0 ? SEEK_SET : ARG(3) == 1 ? SEEK_CUR : SEEK_END;
@@ -2752,7 +3060,20 @@ WINAPI_EXPORT(K32, GetFileType, 1)
     return f->std_stream ? 2u : 1u;    /* FILE_TYPE_CHAR / FILE_TYPE_DISK */
 }
 
-WINAPI_EXPORT(K32, FlushFileBuffers, 1) { read_invalidate(); return file_get(ARG(0)) ? 1u : 0u; }
+WINAPI_EXPORT(K32, FlushFileBuffers, 1)
+{
+    read_invalidate();
+    file_t *f = file_get(ARG(0));
+    if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+    if (kept_log_owns(f)) {
+        int error = logq_wait(&kept_logs[f->kept_log - 1].queue, 1);
+        while (!error && fdatasync(f->fd) < 0) {
+            if (errno != EINTR) error = errno;
+        }
+        if (error) { void_set_last_error(void_errno_to_win32(error)); return 0; }
+    }
+    return 1;
+}
 
 WINAPI_EXPORT(K32, SetEndOfFile, 1)
 {
@@ -2764,11 +3085,13 @@ WINAPI_EXPORT(K32, SetEndOfFile, 1)
     kept_log_sync(f);
     off_t pos = lseek(f->fd, 0, SEEK_CUR);
     write_ends_forget();
+    if (f->save_check && ftruncate(f->save_check - 1, pos)) void_log("[save] check: %s", strerror(errno));
     if (pos < 0 || ftruncate(f->fd, pos)) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
     if (f->kept_log) {
-        pthread_mutex_lock(&kept_log.lock);
-        if (kept_log_owns(f)) kept_log.end = pos;
-        pthread_mutex_unlock(&kept_log.lock);
+        kept_log_t *k = &kept_logs[f->kept_log - 1];
+        pthread_mutex_lock(&k->lock);
+        if (kept_log_owns(f)) k->end = pos;
+        pthread_mutex_unlock(&k->lock);
     }
     read_invalidate();
     if (file_restore_kept_times(f)) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
@@ -3683,6 +4006,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
     } else {
         file_t *f = file_get(file);
         if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+        gather_stop(f);
         if ((protect & 0xFFu) != 0x02u)
             __atomic_store_n(&read_untracked_writes, 1, __ATOMIC_SEQ_CST);
         packed = f->packed;

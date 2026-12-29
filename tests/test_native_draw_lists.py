@@ -92,7 +92,9 @@ int main(int argc, char **argv) {
             MEM32(LIST) = cost ? ~0u : below(5) ? rnd() | 0x47 : rnd(); MEM32(LIST + 4) = cost ? 0 : 1u << below(32); MEM32(LIST + 12) = BODIES; MEM32(LIST + 20) = n;
             memcpy(GPTR(LIST + 0x40), GPTR(LIST), 0x40); MEM32(LIST + 0x40 + 20) = n / 2; MEM32(LIST + 0x40 + 12) = BODIES + 264 * 3;
             arguments[1] = below(3) ? below(8) : 0; arguments[2] = 1u << below(32);
-            for (uint32_t i = 0; i < 50; ++i) {
+            /* The timed case uses 100 bodies. Initialise the entire list so
+             * that every light mask points into BITS, including the tail. */
+            for (uint32_t i = 0; i < (cost ? n : 50); ++i) {
                 uint32_t b0 = BODIES + 264 * i;
                 for (uint32_t k = 0; k < 264; k += 4) MEM32(b0 + k) = rnd();
                 MEM32(b0 + 100) = below(3) ? ~0u : below(20); MEM32(b0 + 244) = BITS + 12 * below(30);

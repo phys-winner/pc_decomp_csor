@@ -23,6 +23,7 @@ uint8_t void_page_access[1u << 20];
 __attribute__((used)) void effect_test_absent(void) { printf("a part that the test leaves out was called\n"); abort(); }
 ABSENT(cryo_ls_counters) ABSENT(cryo_ls_site_begin) ABSENT(cryo_ls_site_finish) ABSENT(r10_blob_bytes) ABSENT(r10_blob_create) ABSENT(r10_d3d_compile_memory)
 ABSENT(r10_lib) ABSENT(r10_renderer_failed) ABSENT(r10_shader_input_signature) ABSENT(r10_shaderlib_find) ABSENT(r10_shaderlib_token) ABSENT(r10_start_error)
+ABSENT(cryo_signature_shader)
 ABSENT(r10_swapchain_create) ABSENT(void_astr_utf8) ABSENT(void_blocking_begin) ABSENT(void_blocking_end) ABSENT(void_gstrdup) ABSENT(void_gstrlen) ABSENT(void_slurp_win_file)
 
 /* ---- targets of indirect calls */

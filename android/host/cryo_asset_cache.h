@@ -365,6 +365,23 @@ static int asset_take(const char *path)
     return fd;
 }
 
+/* The game has had this file open before in this load: its descriptor, or -1. Never waits. */
+static int asset_take_back(const char *path)
+{
+    int fd = -1;
+    uint64_t key = path_key(path, strlen(path));
+    pthread_mutex_lock(&asset_lock);
+    asset_plan *p = asset_current;
+    int i = p && !p->stop ? asset_plan_find(p, path, key) : -1;
+    if (i >= 0 && p->items[i].state == ITEM_BACK) {
+        fd = p->items[i].fd;
+        p->items[i].state = ITEM_TAKEN;
+        ++asset_stats.again;
+    }
+    pthread_mutex_unlock(&asset_lock);
+    return fd;
+}
+
 /* The game closes a file of the running load: a level opens a texture up to six times, so the descriptor stays until the
  * load is done. 1 when it was taken. */
 static int asset_give_back(const char *path, int fd)

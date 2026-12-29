@@ -1,9 +1,11 @@
-"""Build Cryostasis' player-started ETC2/ASTC texture converter for arm64 Android."""
+"""Build Cryostasis' player-started ETC2/ASTC texture converter for Android."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+from android_abi import ABIS, ARM32, ARM64, subdir, target
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("ANDROID_SDK_ROOT", Path.home() / "AppData/Local/Android/Sdk"))
@@ -16,8 +18,8 @@ REF = Path(os.environ.get("BIOSHOCK_REFERENCE") or ROOT / "reference/bioshock")
 ASTC = REF / "reference/astcenc/Source"
 ETCPAK = REF / "reference/etcpak"
 OUT = ROOT / "build/texconv"
-FLAGS = ["--target=aarch64-linux-android29", "-O2", "-fPIC", "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
-         "-std=c++17", "-DASTCENC_NEON=1", "-DASTCENC_SVE=0", "-DASTCENC_SSE=0", "-DASTCENC_AVX=0",
+FLAGS = ["-O2", "-fPIC", "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
+         "-std=c++17", "-DASTCENC_SVE=0", "-DASTCENC_SSE=0", "-DASTCENC_AVX=0",
          "-DASTCENC_POPCNT=0", "-DASTCENC_F16C=0", "-I" + str(ASTC), "-I" + str(ETCPAK),
          "-I" + str(ROOT / "android/texconv")]
 
@@ -27,6 +29,14 @@ def digest(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--abi", choices=ABIS, default=ARM64)
+    abi = parser.parse_args().abi
+    out = subdir(OUT, abi)
+    # astcenc's NEON path requires AArch64 vector intrinsics.
+    flags = [target(abi), *FLAGS, "-DASTCENC_NEON=" + ("0" if abi == ARM32 else "1")]
+    if abi == ARM32:
+        flags.extend(["-mthumb", "-mfpu=neon", "-D_FILE_OFFSET_BITS=64"])
     if not CXX.is_file():
         raise SystemExit(f"NDK Clang++ not found: {CXX}")
     for path in (ASTC / "astcenc.h", ETCPAK / "Decode.hpp", ETCPAK / "ProcessRGB.hpp"):
@@ -46,22 +56,22 @@ def main():
         actual = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         if expected != actual:
             raise SystemExit(f"Pinned texture dependency differs: {relative}")
-    objdir = OUT / "obj"
+    objdir = out / "obj"
     objdir.mkdir(parents=True, exist_ok=True)
     objects = []
     for source in sources:
         obj = objdir / (source.parent.name + "_" + source.stem + ".o")
         header_digest = "".join(digest(p) for p in external_headers)
-        key = hashlib.sha256((digest(source) + "\0" + "\0".join(FLAGS) + header_digest + digest(upstream_manifest) +
+        key = hashlib.sha256((digest(source) + "\0" + "\0".join(flags) + header_digest + digest(upstream_manifest) +
                               digest(ROOT / "android/texconv/tvtx.h") + digest(ROOT / "android/texconv/ut3tx.h") +
                               digest(ROOT / "android/texconv/texconv.h")).encode()).hexdigest()
         stamp = obj.with_suffix(".sha256")
         if not obj.is_file() or not stamp.is_file() or stamp.read_text() != key:
-            subprocess.run([str(CXX), *FLAGS, "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run([str(CXX), *flags, "-c", str(source), "-o", str(obj)], check=True)
             stamp.write_text(key)
         objects.append(obj)
-    lib = OUT / "libtexconv.so"
-    subprocess.run([str(CXX), "--target=aarch64-linux-android29", "-shared", "-fuse-ld=lld", "-static-libstdc++",
+    lib = out / "libtexconv.so"
+    subprocess.run([str(CXX), target(abi), "-shared", "-fuse-ld=lld", "-static-libstdc++",
                     "-Wl,--gc-sections", "-Wl,--no-undefined", "-Wl,-z,max-page-size=16384", *map(str, objects),
                     "-llog", "-o", str(lib)], check=True)
     print(f"Built {lib} ({lib.stat().st_size} bytes; SHA-256 {digest(lib)})")

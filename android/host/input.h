@@ -33,7 +33,8 @@ void void_input_mouse_button(int button, int down);
 void void_input_mouse_wheel(int delta);
 /* One physical-mouse sample. source/action/buttons are the Android MotionEvent
  * values (SOURCE_MOUSE 0x2002, SOURCE_MOUSE_RELATIVE 0x20004, BUTTON_PRIMARY 1,
- * BUTTON_SECONDARY 2, BUTTON_TERTIARY 4). rel_x/rel_y are AXIS_RELATIVE_X/Y.
+ * BUTTON_SECONDARY 2, BUTTON_TERTIARY 4, BUTTON_BACK 8, BUTTON_FORWARD 16).
+ * rel_x/rel_y are AXIS_RELATIVE_X/Y.
  * x/y are getX/getY: captured relative counts, or an absolute pixel position.
  * vscroll is AXIS_VSCROLL in notches. pointer_ui keeps an absolute menu point
  * from also becoming a look delta (the script cursor is written separately).

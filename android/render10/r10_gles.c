@@ -1,4 +1,4 @@
-/* OpenGL ES 3.2 backend of the native Direct3D 10 renderer.
+/* OpenGL ES 3.x backend of the native Direct3D 10 renderer.
  *
  * - Render targets keep Direct3D's orientation: the library's vertex shaders negate clip-space Y and
  *   map depth to -w..w, so texture row 0 is the top and glViewport/glScissor take Direct3D's
@@ -91,6 +91,9 @@ static uint32_t egl_window_serial;
 static int window_mode;
 
 static struct {
+    GLint minor;
+    int border_clamp;
+    PFNGLCOPYIMAGESUBDATAPROC copy_image;
     int buffer_storage, clip_distance, depth_clamp, s3tc, rgtc, astc, norm16, anisotropic, srgb_decode;
     int old_mali;               /* Mali before Valhall, drivers with uniform blocks of 16 KB */
     GLint max_ubo;              /* bytes of a uniform block, at most 64 KB */
@@ -99,6 +102,10 @@ static struct {
     GLint max_units, max_draw_buffers;
     PFNBUFFERSTORAGE BufferStorage;
 } caps;
+
+#include "r10_essl300.h"
+#include "r10_cb_range.h"
+#include "r10_es3_calls.h"
 
 /* ES 3.x core ETC2 is the automatic low-memory fallback when BC is unavailable. */
 static int gles_test_no_bc(void)
@@ -109,6 +116,8 @@ static int gles_test_no_bc(void)
 }
 static struct { uint64_t n, rgba, bytes, partial, fallback; double ms; } etc_stats;
 
+static long long ram_mb;
+
 /* A phone with less than 3.5 GB (sold as 3 GB): smaller buffers. CRYO_LOW_MEMORY=0/1: test override. */
 static int low_memory(void)
 {
@@ -116,11 +125,17 @@ static int low_memory(void)
     if (low < 0) {
         const char *e = getenv("CRYO_LOW_MEMORY");
         struct sysinfo s;
-        long long mb = sysinfo(&s) ? 0 : (long long)s.totalram * s.mem_unit >> 20;
-        low = e && (e[0] == '0' || e[0] == '1') && !e[1] ? e[0] - '0' : mb > 0 && mb < 3584;
-        R10_LOG("GLES: %lld MB of memory, buffers %s", mb, low ? "small" : "as usual");
+        ram_mb = sysinfo(&s) ? 0 : (long long)s.totalram * s.mem_unit >> 20;
+        low = e && (e[0] == '0' || e[0] == '1') && !e[1] ? e[0] - '0' : ram_mb > 0 && ram_mb < 3584;
+        R10_LOG("GLES: %lld MB of memory, buffers %s", ram_mb, low ? "small" : "as usual");
     }
     return low;
+}
+/* On 1 GB Android Go a 60 MiB ring plus 116 retained programs exhausted
+ * swap during the first scene. Allow another segment within a frame instead. */
+static int limited_ram(void)
+{
+    return low_memory() && ram_mb > 0 && ram_mb <= 1536;
 }
 #include "r10_etcjobs.h"
 /* enc_ms: time on the calling thread, cpu_ms: conversion, sum of all threads */
@@ -148,14 +163,18 @@ static void mediump_log(void)
 }
 
 /* CRYO_GLES_CACHE=0 restores the uncached draw path (including glGetError). Read once. */
-static int gles_cache_on(void)
+static __attribute__((noinline)) int read_gles_cache(void)
+{
+    const char *e = getenv("CRYO_GLES_CACHE");
+    int on = !(e && e[0] == '0' && e[1] == 0);
+    R10_LOG("GLES cache %d", on);
+    return on;
+}
+
+static inline int gles_cache_on(void)
 {
     static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("CRYO_GLES_CACHE");
-        on = !(e && e[0] == '0' && e[1] == 0);
-        R10_LOG("GLES cache %d", on);
-    }
+    if (on < 0) on = read_gles_cache();
     return on;
 }
 
@@ -185,25 +204,33 @@ static int gles_lean_on(void)
 }
 
 /* glGetError and KHR_debug only for the old path, or when a debug switch is set. */
-static int gles_diag_on(void)
+static __attribute__((noinline)) int read_gles_diag(void)
+{
+    const char *debug = getenv("BIOSHOCK_R10_DEBUG");
+    const char *trace = getenv("BIOSHOCK_R10_TRACE");
+    return !gles_cache_on() || (debug && atoi(debug) != 0) || trace != NULL;
+}
+
+static inline int gles_diag_on(void)
 {
     static int on = -1;
-    if (on < 0) {
-        const char *debug = getenv("BIOSHOCK_R10_DEBUG");
-        const char *trace = getenv("BIOSHOCK_R10_TRACE");
-        int debug_set = debug && atoi(debug) != 0;
-        int trace_set = trace != NULL;
-        on = !gles_cache_on() || debug_set || trace_set;
-    }
+    if (on < 0) on = read_gles_diag();
     return on;
+}
+
+/* QA waits for menu-readback.ppm. In a normal session the synchronous frame
+ * probes and readback stall both the game and audio threads on ES 3.0. */
+static int menu_probe_on(void)
+{
+    const char *bench = getenv("CRYO_PERF_BENCH");
+    return (bench && !strcmp(bench, "1")) || gles_diag_on();
 }
 
 /* Diagnostics stop querying GL after the shared error budget is exhausted. */
 static unsigned gles_error_hits, gles_debug_hits;
 static int gles_debug_disabled;
-static void gles_check(const char *site, const r10_resource *r)
+static __attribute__((noinline)) void gles_check_errors(const char *site, const r10_resource *r)
 {
-    if (!gles_diag_on()) return;
     if (gles_debug_hits >= 40 && !gles_debug_disabled) {
         glDisable(GL_DEBUG_OUTPUT);
         gles_debug_disabled = 1;
@@ -217,11 +244,20 @@ static void gles_check(const char *site, const r10_resource *r)
                 r ? r->desc.depth : 0, r ? r->desc.mips : 0, r ? r->desc.layers : 0);
     }
 }
+static inline void gles_check(const char *site, const r10_resource *r)
+{
+    if (gles_diag_on()) gles_check_errors(site, r);
+}
 
 /* Shadows of GL bindings. Invalid means "do the call". Reset when something outside
  * these helpers changes the same state and does not restore it. */
 #define GLES_TEX_UNITS 64
 #define GLES_UBO_BINDS 32
+/* Adreno 308 V@269 faults in oxili_gpuprogram_submitconstants_indirect
+ * when the uniform range starts high in a shared streaming buffer. */
+static GLuint standalone_ubo[GLES_UBO_BINDS];
+static int adreno_v269, tiny_stream;
+static GLuint tiny_buffers[R10_VB_SLOTS + 1];  /* one per vertex slot, last is indices */
 static int shadow_prog_valid;
 static GLuint shadow_prog;
 static int shadow_active = -1;
@@ -278,18 +314,21 @@ static void gles_active_texture(GLenum unit)
     shadow_active = index;
 }
 /* unit is the GL texture-image index. Sampler is the object actually bound (0, raw, or nearest). */
-static void gles_bind_texture_sampler(unsigned unit, GLenum target, GLuint tex, GLuint sampler, int bind_tex, int bind_samp)
+static inline __attribute__((always_inline)) void gles_bind_cached(int cache, unsigned unit, GLenum target,
+                                                                 GLuint tex, GLuint sampler, int bind_tex, int bind_samp)
 {
     int slot = unit < GLES_TEX_UNITS;
     gles_tex_shadow *s = slot ? &shadow_tex[unit] : NULL;
-    int hit = gles_cache_on() && slot && s->valid;
-    int same_tex = hit && s->target == target && s->tex == tex;
-    int same_samp = hit && s->sampler == sampler;
-    if (bind_tex && !same_tex) {
-        gles_active_texture(GL_TEXTURE0 + unit);
-        glBindTexture(target, tex);
-    }
-    if (bind_samp && !same_samp) glBindSampler(unit, sampler);
+    int hit = cache && slot && s->valid;
+    int set_tex = bind_tex && (!hit || s->target != target || s->tex != tex);
+    int set_samp = bind_samp && (!hit || s->sampler != sampler);
+    if (set_tex) {
+        int activate = !cache || shadow_active != (int)unit;
+        if (activate || set_samp) glq_bind_texture(unit, target, tex, sampler, activate, set_samp);
+        else glBindTexture(target, tex);
+        shadow_active = (int)unit;
+    } else if (set_samp) glBindSampler(unit, sampler);
+    else return;
     if (slot && bind_tex && bind_samp) {
         s->valid = 1; s->target = target; s->tex = tex; s->sampler = sampler;
     } else if (slot && s->valid) {
@@ -297,12 +336,16 @@ static void gles_bind_texture_sampler(unsigned unit, GLenum target, GLuint tex, 
         if (bind_samp) s->sampler = sampler;
     }
 }
+static void gles_bind_texture_sampler(unsigned unit, GLenum target, GLuint tex, GLuint sampler, int bind_tex, int bind_samp)
+{
+    gles_bind_cached(gles_cache_on(), unit, target, tex, sampler, bind_tex, bind_samp);
+}
 static void gles_bind_vertex_buffer(GLuint slot, GLuint buffer, GLintptr offset, GLsizei stride)
 {
     if (slot >= 16) { glBindVertexBuffer(slot, buffer, offset, stride); return; }
     gles_vb_shadow *s = &shadow_vb[slot];
     if (gles_cache_on() && s->valid && s->buf == buffer && s->offset == offset && s->stride == stride) return;
-    glBindVertexBuffer(slot, buffer, offset, stride);
+    if (caps.minor >= 2) glBindVertexBuffer(slot, buffer, offset, stride);
     s->valid = 1; s->buf = buffer; s->offset = offset; s->stride = stride;
 }
 static void gles_bind_element_buffer(GLuint buffer)
@@ -507,7 +550,7 @@ typedef struct gl_res {
     uint32_t slice_offset, slice_lo, slice_hi;   /* wide: ring offset of byte 0. tight: ring offset of slice_lo */
     uint32_t slice_generation;
     int slice_tight;             /* 1: slice holds only [slice_lo, slice_hi), not the whole buffer */
-    uint32_t cb_offset, cb_bytes; uint64_t cb_version; uint32_t cb_generation;   /* constant buffer upload of the ring */
+    uint32_t cb_offset, cb_bytes, cb_need; uint64_t cb_version; uint32_t cb_generation;   /* constant buffer upload of the ring */
     uint64_t data_version;       /* DEFAULT constant buffers: bumped when `data` changes; cb_version is the uploaded copy */
     uint8_t *data;               /* constant buffers of DEFAULT usage: the bytes UpdateSubresource wrote */
     int half;                    /* storage of half the width and height (r10_lighthalf.h) */
@@ -518,7 +561,12 @@ typedef struct gl_res {
 
 #include "r10_tilesave.h"
 
-typedef struct gl_view { GLuint tex; GLenum target; int level, layer, layers, base, levels; int depth_stencil; } gl_view;
+typedef struct gl_view {
+    GLuint tex;
+    GLenum target;
+    int level, layer, layers, base, levels, depth_stencil;
+    uint64_t buffer_version;      /* only for typed buffer SRVs */
+} gl_view;
 /* Names for buffers and textures, 256 at a time. glGen* has to wait until the GL thread has done everything that is in the queue: 3000 waits in a level
  * load, each behind the uploads before it. A half of the pool is filled again on the GL thread while the other half is used up. */
 enum { GL_NAMES = 256 };
@@ -554,6 +602,7 @@ static GLuint view_texture(const r10_view *v) { return v && v->be ? ((const gl_v
  * which OpenGL ES samples only with nearest filtering unless they compare. */
 typedef struct gl_sampler { GLuint id, raw, nearest; int compare; } gl_sampler;
 typedef struct gl_shader { GLuint id; int waiting; /* not compiled yet, shader_id() */ GLuint solid_id; GLuint icb; uint32_t icb_size; int mediump; GLuint highp_id; GLuint ld_id; int ld_k;
+    uint32_t cb_declared;
     GLuint early_id, a2c_id, zero_id[3], half_id[5], blur_id[4]; int blur_tried[4], early_tried, a2c_tried, zero_tried[3], half_tried[5]; /* r10_fragopts.h */
     GLuint ice_id[5]; int ice_tried[5]; /* r10_icemask.h */ } gl_shader;
 
@@ -562,12 +611,12 @@ typedef struct gl_program {
     GLuint id;
     GLint base_vertex_loc, base_instance_loc, a2c_loc, light_color_loc, light_scale_loc, ice_loc;
     int draw_params_known, a2c_set, solid;
+    r10_gl_bindings vs_bind, ps_bind;
     GLint solid_loc;
     int ub_bv_valid, ub_bi_valid, ub_solid_valid;
     int32_t ub_bv, ub_bi;
     float ub_solid_r, ub_solid_g, ub_solid_b;
     uint32_t ubo_bytes[32];
-    int ubo_known;
     uint32_t epoch;              /* lh_epoch when its uniforms were sent */
     struct gl_program *next;
 } gl_program;
@@ -575,7 +624,7 @@ typedef struct gl_program {
 #define PROGRAM_BUCKETS 4096
 static gl_program *programs[PROGRAM_BUCKETS];
 static GLuint null_fragment;
-static GLuint vao, draw_fbo, read_fbo;
+static GLuint vao, fluid_vao, draw_fbo, read_fbo;
 static GLuint present_program, present_vs, present_fs;
 static GLint present_rect_loc;
 static GLuint gamma_program;
@@ -603,6 +652,7 @@ static uint32_t RING_SEGMENT = RING_SEGMENT_MAX;      /* set once by ring_init *
 #define RING_REUSE 2u
 #define RING_STALE(generation) ((generation) + RING_REUSE < ring_generation)
 static GLuint ring_buffer;
+static int ring_map_ranges;
 static uint8_t *ring_map;
 static GLsync ring_fence[RING_SEGMENTS];
 static uint32_t ring_segment, ring_used, ring_generation = 1;
@@ -624,13 +674,49 @@ static GLint ubo_align = 256;
 static uint64_t ring_stat_allocs, ring_stat_alloc_bytes, ring_stat_copy_bytes;
 static uint64_t ring_stat_switches, ring_stat_waits, ring_stat_wait_us, ring_stat_swap_us;
 
+/* Collect only in explicit CBTRIM A/B runs. Ring reservations include the
+ * zero tail, whereas writes count only bytes actually copied or cleared.
+ * The remainder of the ring is vertex/index/typed buffer streaming. */
+static int ring_detail;
+static unsigned cb_trim_mode;
+static struct {
+    uint64_t count, reserved, copied, live, short_block, long_block, stale;
+} ring_cb;
+
+static void ring_cb_note(uint32_t width, uint32_t block, uint32_t reserved, uint64_t copied, int stale)
+{
+    ++ring_cb.count;
+    ring_cb.reserved += reserved;
+    ring_cb.copied += copied;
+    uint32_t live = width < reserved ? width : reserved;
+    ring_cb.live += live;
+    if (block && block < live) ring_cb.short_block += live - block;
+    if (block > live) ring_cb.long_block += block - live;
+    if (stale) ++ring_cb.stale;
+}
+
+void r10_gles_ring_report(uint64_t frame, uint64_t frames, uint64_t allocs, uint64_t reserved, uint64_t copied)
+{
+    if (!ring_detail) return;
+    if (frames) {
+        double mb = 1.0 / (1048576.0 * frames);
+        R10_LOG("GLES ring frame %llu per-frame MiB UBO n=%.1f stale=%.1f alloc=%.3f copy=%.3f live=%.3f "
+                "excess_live=%.3f declared_padding=%.3f geometry n=%.1f alloc=%.3f copy=%.3f",
+                (unsigned long long)frame, (double)ring_cb.count / frames, (double)ring_cb.stale / frames,
+                ring_cb.reserved * mb, ring_cb.copied * mb, ring_cb.live * mb,
+                ring_cb.short_block * mb, ring_cb.long_block * mb,
+                (double)(allocs - ring_cb.count) / frames, (reserved - ring_cb.reserved) * mb, (copied - ring_cb.copied) * mb);
+    }
+    memset(&ring_cb, 0, sizeof ring_cb);
+}
+
 /* Bytes of one segment. The ring is touched in full at the start, so it is real memory. A phone with little of it gets 10 MB: the heaviest known place
  * (bios90) takes 8.2 MB per frame with blocks of 16 KB, the game's largest immediate mesh has 4.3 MB. CRYO_GLES_RING_MB=5..16: test override. */
 static uint32_t ring_segment_bytes(void)
 {
     const char *e = getenv("CRYO_GLES_RING_MB");
     int mb = e ? atoi(e) : 0;
-    if (mb < 5 || mb > 16) mb = low_memory() ? 10 : 16;
+    if (mb < 5 || mb > 16) mb = limited_ram() ? 5 : low_memory() ? 10 : 16;
     return (uint32_t)mb << 20;
 }
 
@@ -647,7 +733,8 @@ static int ring_init(void)
                                                GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
     }
     if (!ring_map) {
-        R10_LOG("GLES: no persistent mapping; uploads use glBufferSubData");
+        ring_map_ranges = caps.minor == 0;
+        R10_LOG("GLES: no persistent mapping; uploads use %s", ring_map_ranges ? "glMapBufferRange" : "glBufferSubData");
         glBufferData(GL_COPY_WRITE_BUFFER, size, NULL, GL_STREAM_DRAW);
     } else if (gles_lean_on()) {
         /* First-touch of this coherent map faults in clear_page under ring_write. Touch every page once. */
@@ -665,6 +752,7 @@ static void ring_next_segment(void)
 {
     ++ring_stat_switches;
     ring_fence[ring_segment] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!ring_fence[ring_segment]) ring_map_ranges = 0;
     for (uint32_t i = 0; i * RING_SLOT < ring_used; ++i) ring_dirty[ring_segment][i] = RING_SLOT;
     ring_segment = (ring_segment + 1) % RING_SEGMENTS;
     ring_used = 0;
@@ -683,7 +771,10 @@ static void ring_next_segment(void)
         void_machine_lend_end();
         glq_batch_resume(batch);
         if (r10_dev) r10_dev->stats.wait_us += (uint32_t)((r10_now_ns() - wait_start) / 1000);
-        if (r == GL_TIMEOUT_EXPIRED || r == GL_WAIT_FAILED) R10_LOG("GLES: ring wait %04X", r);
+        if (r == GL_TIMEOUT_EXPIRED || r == GL_WAIT_FAILED) {
+            ring_map_ranges = 0; /* The driver must synchronize the next uploads itself. */
+            R10_LOG("GLES: ring wait %04X", r);
+        }
         glDeleteSync(ring_fence[last_reader]);
         ring_fence[last_reader] = 0;
     }
@@ -705,10 +796,19 @@ static uint32_t ring_alloc(uint32_t bytes, uint32_t align)
     return ring_segment * RING_SEGMENT + at;
 }
 
+static void ring_upload_range(uint32_t offset, const void *data, uint32_t bytes)
+{
+    if (ring_map_ranges) glq_write_ring(offset, bytes, data);
+    else glBufferSubData(GL_COPY_WRITE_BUFFER, offset, bytes, data);
+}
+
 static void ring_write(uint32_t offset, const void *data, uint32_t bytes)
 {
     if (ring_map) memcpy(ring_map + offset, data, bytes);
-    else { glBindBuffer(GL_COPY_WRITE_BUFFER, ring_buffer); glBufferSubData(GL_COPY_WRITE_BUFFER, offset, bytes, data); }
+    else {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, ring_buffer);
+        ring_upload_range(offset, data, bytes);
+    }
     ring_stat_copy_bytes += bytes;
     gles_check("ring buffer upload", NULL);
 }
@@ -739,8 +839,8 @@ static int ring_write_padded(uint32_t offset, const void *data, uint32_t live, u
         if (tail) memset(ring_map + offset + live, 0, tail);
     } else {
         glBindBuffer(GL_COPY_WRITE_BUFFER, ring_buffer);
-        if (live) glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)live, data);
-        if (tail) glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)(offset + live), (GLsizeiptr)tail, ubo_zero);
+        if (live) ring_upload_range(offset, data, live);
+        if (tail) ring_upload_range(offset + live, ubo_zero, tail);
     }
     ring_stat_copy_bytes += bytes;
     gles_check("ring buffer upload", NULL);
@@ -781,10 +881,10 @@ int r10_gles_vb_all_static(const r10_device *d)
     if (!gles_cache_on() || !d) return 0;
     l = d->st.layout;
     if (!l) return 1;
-    for (uint32_t slot = 0; slot < R10_VB_SLOTS; ++slot) {
+    for (uint32_t slots = l->slot_mask; slots; slots &= slots - 1) {
+        uint32_t slot = __builtin_ctz(slots);
         r10_resource *vb;
         gl_res *g;
-        if (!(l->slot_mask & (1u << slot))) continue;
         vb = d->st.vb[slot].buf;
         if (!vb) continue;
         g = (gl_res *)vb->be;
@@ -1018,10 +1118,41 @@ static void upload_level(r10_resource *r, gl_res *g, uint32_t sub, uint32_t x, u
 static int glbin_enabled = 1, glbin_supported;
 static uint32_t gles_program_links, gles_program_links_window;
 static void gl_delete_program(GLuint program);
-static GLuint compile_source(GLenum stage, const char *text, const char *what, int inject_invariant)
+/* The driver can take seconds to compile its first level under memory
+ * pressure. Its synchronous status query uses only local GL state. Lend
+ * the guest machine to the audio producer during that wait, with no queue
+ * mutex held when recalling the loan. */
+static GLint shader_build_status(GLuint id, int program)
+{
+    int lend = limited_ram() && (!glq_active || !glq_on_gl_thread);
+    unsigned paused = lend ? glq_batch_pause() : 0;
+    if (lend) void_machine_lend_begin();
+    GLint ok = 0;
+    if (program) {
+        glLinkProgram(id);
+        glFlush(); /* publish this shareable program before the synchronous status query */
+        glGetProgramiv(id, GL_LINK_STATUS, &ok);
+    } else {
+        glCompileShader(id);
+        glGetShaderiv(id, GL_COMPILE_STATUS, &ok);
+    }
+    if (lend) {
+        void_machine_lend_end();
+        glq_batch_resume(paused);
+    }
+    return ok;
+}
+
+static GLuint compile_attempt(GLenum stage, const char *text, const char *what, int inject_invariant)
 {
     CRYO_LS_SCOPE(CLS_PIPE, 0);
     CRYO_LS_SITE("render.pipe", 0, 0);
+    char *lowered = NULL;
+    if (caps.minor < 2) {
+        lowered = r10_lower_essl(text, stage == GL_VERTEX_SHADER, caps.minor);
+        if (!lowered) { R10_LOG("GLES: unsupported ES 3.%d shader declaration in %s", caps.minor, what); return 0; }
+        text = lowered;
+    }
     GLuint s = glCreateShader(stage);
     /* D3D EQUAL-depth lighting reuses positions across independently linked
      * programs. o0 alone being invariant does not cover the clip-space fixup.
@@ -1029,16 +1160,15 @@ static GLuint compile_source(GLenum stage, const char *text, const char *what, i
     const char *version_end = stage == GL_VERTEX_SHADER ? strchr(text, '\n') : NULL;
     if (inject_invariant && version_end && !strncmp(text, "#version", 8)) {
         const char *parts[] = { text,
-            "invariant gl_Position;\nprecise gl_Position;\n", version_end + 1 };
+            caps.minor < 2 ? "invariant gl_Position;\n" : "invariant gl_Position;\nprecise gl_Position;\n", version_end + 1 };
         GLint lengths[] = { (GLint)(version_end + 1 - text),
                             (GLint)strlen(parts[1]), (GLint)strlen(parts[2]) };
         glShaderSource(s, 3, parts, lengths);
     } else {
         glShaderSource(s, 1, &text, NULL);
     }
-    glCompileShader(s);
-    GLint ok = 0;
-    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    free(lowered);
+    GLint ok = shader_build_status(s, 0);
     gles_check("shader compile", NULL);
     if (!ok) {
         char log[2048];
@@ -1048,6 +1178,20 @@ static GLuint compile_source(GLenum stage, const char *text, const char *what, i
         return 0;
     }
     return s;
+}
+
+static GLuint compile_source(GLenum stage, const char *text, const char *what, int inject_invariant)
+{
+    GLuint shader = compile_attempt(stage, text, what, inject_invariant);
+    if (!shader && cb_trim_mode == 2) {
+        char *retry = strdup(text);
+        if (r10_cb_restore(retry, (uint32_t)caps.max_ubo)) {
+            R10_LOG("GLES: retrying %s with the full uniform block", what);
+            shader = compile_attempt(stage, retry, what, inject_invariant);
+        }
+        free(retry);
+    }
+    return shader;
 }
 
 static GLuint compile(GLenum stage, const char *text, const char *what)
@@ -1068,10 +1212,7 @@ static GLuint link(GLuint vs, GLuint fs, const char *what)
     if (glbin_enabled && glbin_supported) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     glAttachShader(p, vs);
     glAttachShader(p, fs);
-    glLinkProgram(p);
-    glFlush(); /* the following synchronous status query publishes this shareable program */
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    GLint ok = shader_build_status(p, 1);
     gles_check("program link", NULL);
     if (!ok) {
         char log[2048];
@@ -1113,7 +1254,8 @@ static uint64_t glbin_hash(const void *data, size_t size, uint64_t h)
 static int frag_opts(void);
 static uint32_t glsl_variant_options(void)
 {
-    return (uint32_t)frag_opts() | ((uint32_t)gles_mediump_on() << 16) | ((uint32_t)caps.clip_distance << 17) | ((uint32_t)(caps.max_ubo < 65536) << 18);
+    return (uint32_t)frag_opts() | ((uint32_t)gles_mediump_on() << 16) | ((uint32_t)caps.clip_distance << 17) |
+           ((uint32_t)(caps.max_ubo < 65536) << 18) | ((uint32_t)(cb_trim_mode == 2) << 19);
 }
 
 typedef struct glbin_build_identity {
@@ -1168,8 +1310,6 @@ static uint64_t glbin_build_key(void)
 
 static void glbin_load(void)
 {
-    const char *env = getenv("CRYO_WARM");
-    if (env && !strcmp(env, "0")) glbin_enabled = 0;
     if (!glbin_enabled) return;
     const char *dir = void_data_dir();
     if (!dir || snprintf(glbin_path, sizeof glbin_path, "%s/ShaderCache/r10gl-%016llx.bin", dir,
@@ -1218,9 +1358,8 @@ static GLuint link_cached(r10_shader *vertex, r10_shader *ps, GLuint fs, uint64_
     if (!vs || !fs) return 0;
     GLuint p = glCreateProgram();
     if (glbin_enabled && glbin_supported) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-    glAttachShader(p, vs); glAttachShader(p, fs); glLinkProgram(p);
-    glFlush(); /* ordered before the synchronous status query and capture enqueue */
-    GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    glAttachShader(p, vs); glAttachShader(p, fs);
+    GLint ok = shader_build_status(p, 1);
     gles_check("program link", NULL);
     if (!ok) {
         char log[2048]; glGetProgramInfoLog(p, sizeof log, NULL, log);
@@ -1305,12 +1444,12 @@ static int gles_init(r10_device *d)
     R10_LOG("GLESDBG EGL config visual=%d red=%d alpha=%d window_format=%d", visual, red, alpha,
             window ? ANativeWindow_getFormat((ANativeWindow *)window) : -1);
     if (window) ANativeWindow_setBuffersGeometry((ANativeWindow *)window, 0, 0, visual);
-    const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 2, EGL_NONE };
+    const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
     egl_context = eglCreateContext(egl_display, egl_config, EGL_NO_CONTEXT, ctx);
     if (egl_context == EGL_NO_CONTEXT) {
         EGLint error = eglGetError();
-        R10_LOG("GLES: no OpenGL ES 3.2 context (%04X)", error);
-        r10_start_error("eglCreateContext: no OpenGL ES 3.2 context (EGL error %04X)", (unsigned)error);
+        R10_LOG("GLES: no OpenGL ES 3 context (%04X)", error);
+        r10_start_error("eglCreateContext: no OpenGL ES 3 context (EGL error %04X)", (unsigned)error);
         return 0;
     }
     const EGLint pb[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
@@ -1332,6 +1471,10 @@ static int gles_init(r10_device *d)
         fps_enable_surface_timestamps();
     }
     if (void_android_window_ack) void_android_window_ack(serial);
+    GLint major = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &caps.minor);
+    if (major < 3) { r10_start_error("OpenGL ES 3.0 required"); return 0; }
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     ext = ext ? ext : "";
     gles_shadow_reset();
@@ -1350,7 +1493,14 @@ static int gles_init(r10_device *d)
     caps.BufferStorage = (PFNBUFFERSTORAGE)eglGetProcAddress("glBufferStorageEXT");
     if (!caps.BufferStorage) caps.buffer_storage = 0;
     else if (glq_active) caps.BufferStorage = (PFNBUFFERSTORAGE)glq_hook_buffer_storage((glq_BufferStorage_fn)caps.BufferStorage);
-    caps.clip_distance = strstr(ext, "GL_EXT_clip_cull_distance") != NULL;
+    caps.border_clamp = caps.minor >= 2 || egl_has_extension(ext, "GL_EXT_texture_border_clamp") ||
+                        egl_has_extension(ext, "GL_OES_texture_border_clamp");
+    if (caps.minor >= 2) caps.copy_image = glCopyImageSubData;
+    else if (egl_has_extension(ext, "GL_EXT_copy_image")) caps.copy_image = (PFNGLCOPYIMAGESUBDATAPROC)eglGetProcAddress("glCopyImageSubDataEXT");
+    else if (egl_has_extension(ext, "GL_OES_copy_image")) caps.copy_image = (PFNGLCOPYIMAGESUBDATAPROC)eglGetProcAddress("glCopyImageSubDataOES");
+    if (caps.minor < 2) R10_LOG("GLES: ES 3.%d compatibility, copy_image=%d border_clamp=%d float_color=%d", caps.minor,
+                               caps.copy_image != NULL, caps.border_clamp, egl_has_extension(ext, "GL_EXT_color_buffer_float"));
+    caps.clip_distance = caps.minor >= 2 && strstr(ext, "GL_EXT_clip_cull_distance") != NULL;
     caps.depth_clamp = strstr(ext, "GL_EXT_depth_clamp") != NULL;
     caps.s3tc = strstr(ext, "GL_EXT_texture_compression_s3tc") != NULL;
     caps.s3tc_srgb = strstr(ext, "GL_EXT_texture_compression_s3tc_srgb") != NULL;
@@ -1359,11 +1509,18 @@ static int gles_init(r10_device *d)
     caps.astc = strstr(ext, "GL_KHR_texture_compression_astc_ldr") != NULL;
     /* The converted pack (r10_pack.c): ASTC with the extension, ETC2 is core in OpenGL ES 3.0. */
     r10_gles_backend.pack_formats = (caps.astc ? R10_PACK_ASTC : 0) | R10_PACK_ETC2;
+    r10_gles_backend.pack_reupload = !caps.copy_image;
     caps.norm16 = strstr(ext, "GL_EXT_texture_norm16") != NULL;
     caps.anisotropic = strstr(ext, "GL_EXT_texture_filter_anisotropic") != NULL;
     caps.srgb_decode = strstr(ext, "GL_EXT_texture_sRGB_decode") != NULL;
     const char *driver_renderer = (const char *)glGetString(GL_RENDERER);
     const char *driver_version = (const char *)glGetString(GL_VERSION);
+    adreno_v269 = !caps.minor && driver_renderer &&
+                  strstr(driver_renderer, "Adreno") && strstr(driver_renderer, "308") &&
+                  driver_version && strstr(driver_version, "V@269.");
+    const char *tiny = getenv("CRYO_GLES_TINY_STREAM");
+    tiny_stream = adreno_v269 && (!tiny || strcmp(tiny, "0"));
+    if (adreno_v269) R10_LOG("GLES: standalone uniform buffers with zero offsets, tiny streams=%d", tiny_stream);
     /* r26p0 accepts elapsed queries but faults GPU jobs (NULL write) from the
      * next frame. Keep optional timing off; rendering and persistent uploads work. */
     int mali_r26 = driver_renderer && strstr(driver_renderer, "Mali") && driver_version && strstr(driver_version, "r26p0");
@@ -1385,14 +1542,19 @@ static int gles_init(r10_device *d)
     const char *ubo_test = getenv("CRYO_GLES_UBO_MAX");       /* test override: a phone with 64 KB runs like one with 16 */
     if (ubo_test && atoi(ubo_test) >= 16384 && atoi(ubo_test) < caps.max_ubo) caps.max_ubo = atoi(ubo_test);
     if (caps.max_ubo > 65536) caps.max_ubo = 65536;
-    if (caps.max_ubo < 65536) R10_LOG("GLES: uniform blocks of 64 KB are declared with %d bytes", caps.max_ubo);
+    const char *vendor = (const char *)glGetString(GL_VENDOR);
+    const char *trim = getenv("CRYO_GLES_CBTRIM");
+    ring_detail = trim != NULL;
+    cb_trim_mode = trim ? (!strcmp(trim, "2") ? 2 : !strcmp(trim, "1") ? 1 : 0)
+                        : r10_cb_default(caps.minor, vendor, driver_renderer);
+    R10_LOG("GLES: CBTRIM=%u max_ubo=%d", cb_trim_mode, caps.max_ubo);
+    if (caps.max_ubo < 65536) R10_LOG("GLES: uniform blocks limited to %d bytes", caps.max_ubo);
     r10_gles_backend.bc_supported = caps.s3tc && !gles_test_no_bc();
     const char *renderer = (const char *)glGetString(GL_RENDERER), *version = (const char *)glGetString(GL_VERSION);
     R10_LOG("GLES: %s / %s / %s; buffer storage %d, clip distance %d, depth clamp %d, S3TC %d (sRGB %d, DXT1 %d), RGTC %d, ASTC %d, units %d",
             (const char *)glGetString(GL_VENDOR), renderer, version, caps.buffer_storage, caps.clip_distance, caps.depth_clamp,
             caps.s3tc, caps.s3tc_srgb, caps.dxt1, caps.rgtc, caps.astc, caps.max_units);
     if (void_android_gpu_strings) void_android_gpu_strings(renderer, version);
-    const char *vendor = (const char *)glGetString(GL_VENDOR);
     glbin_driver = glbin_hash(vendor ? vendor : "", vendor ? strlen(vendor) : 0, UINT64_C(1469598103934665603));
     glbin_driver = glbin_hash(renderer ? renderer : "", renderer ? strlen(renderer) : 0, glbin_driver);
     glbin_driver = glbin_hash(version ? version : "", version ? strlen(version) : 0, glbin_driver);
@@ -1403,11 +1565,14 @@ static int gles_init(r10_device *d)
             (unsigned long long)glbin_cache_driver);
     GLint binary_formats = 0; glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &binary_formats);
     glbin_supported = binary_formats > 0;
+    const char *warm_env = getenv("CRYO_WARM");
+    int warm = warm_env ? strcmp(warm_env, "0") != 0 : !limited_ram();
+    glbin_enabled = warm;
     glbin_load();
     R10_LOG("GLES program-binary support formats=%d enabled=%d glq=%d", binary_formats, glbin_enabled, glq_active);
-    const char *warm_env = getenv("CRYO_WARM");
-    r10_warm_init(r10_shaderlib_key(), void_data_dir(), !(warm_env && !strcmp(warm_env, "0")));
+    r10_warm_init(r10_shaderlib_key(), void_data_dir(), warm);
     glGenVertexArrays(1, &vao);
+    glGenVertexArrays(1, &fluid_vao);
     glBindVertexArray(vao);
     glGenFramebuffers(1, &draw_fbo);
     glGenFramebuffers(1, &read_fbo);
@@ -1438,6 +1603,18 @@ static void gles_shutdown(r10_device *d)
     R10_LOG("GLES program binaries hits=%u misses=%u retained=%u",
             __atomic_load_n(&glbin_hits, __ATOMIC_RELAXED), __atomic_load_n(&glbin_misses, __ATOMIC_RELAXED),
             glbin_cache ? r10_glbin_cache_count(glbin_cache) : 0);
+    for (unsigned i = 0; i < GLES_UBO_BINDS; ++i) {
+        if (!standalone_ubo[i]) continue;
+        gles_invalidate_buffer(standalone_ubo[i]);
+        glDeleteBuffers(1, &standalone_ubo[i]);
+        standalone_ubo[i] = 0;
+    }
+    for (unsigned i = 0; i <= R10_VB_SLOTS; ++i) {
+        if (!tiny_buffers[i]) continue;
+        gles_invalidate_buffer(tiny_buffers[i]);
+        glDeleteBuffers(1, &tiny_buffers[i]);
+        tiny_buffers[i] = 0;
+    }
     glq_shutdown();
     r10_glbin_cache_destroy(glbin_cache);
     glbin_cache = NULL;
@@ -1552,7 +1729,7 @@ static void texture_create(r10_resource *r, gl_res *g)
         glTexParameteri(g->target, GL_TEXTURE_SWIZZLE_R, GL_ZERO); glTexParameteri(g->target, GL_TEXTURE_SWIZZLE_G, GL_ZERO);
         glTexParameteri(g->target, GL_TEXTURE_SWIZZLE_B, GL_ZERO); glTexParameteri(g->target, GL_TEXTURE_SWIZZLE_A, GL_RED);
     } else if (f->gl_alpha_one) glTexParameteri(g->target, GL_TEXTURE_SWIZZLE_A, GL_ONE);
-    if (f->kind == R10_FMT_DEPTH) glTexParameteri(g->target, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+    if (caps.minor && f->kind == R10_FMT_DEPTH) glTexParameteri(g->target, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
     gles_check("texture parameters", r);
     live_texture(r, g, 1);
 }
@@ -1625,7 +1802,15 @@ static void gles_resource_update(r10_device *d, r10_resource *r, uint32_t sub, u
     gl_current();
     ts_barrier(r, NULL, TS_COPY);
     if (r->desc.dim == R10_DIM_BUFFER) {
-        if (g->data) { memcpy(g->data + x, data, w); ++g->data_version; return; }
+        if (g->data) {
+            memcpy(g->data + x, data, w);
+            /* An update strictly beyond an uploaded prefix leaves it valid.
+             * The full shadow is still current for a later wider program. */
+            if (cb_trim_mode == 2 && x >= g->cb_bytes && g->cb_version == g->data_version)
+                ++g->cb_version;
+            ++g->data_version;
+            return;
+        }
         if (r->desc.bind & D3D10_BIND_CONSTANT_BUFFER) return;
         if (!g->id) {
             /* The static upload of a never discarded buffer: its whole content from the game's memory. */
@@ -1760,12 +1945,12 @@ static void copy_run(void *p)
     while (glGetError()) {}
     if (j->blit && !copy_blit(&j->gs, j->smip, j->src_z, j->sx, j->sy, &j->gd, j->dmip, j->dst_z, j->x, j->y, j->w, j->h, 1, j->sfmt,
                               !j->x && !j->y && j->w == j->dw && j->h == j->dh)) return;
-    glCopyImageSubData(j->gs.id, j->gs.target, (GLint)j->smip, (GLint)j->sx, (GLint)j->sy, (GLint)j->src_z,
+    if (caps.copy_image) caps.copy_image(j->gs.id, j->gs.target, (GLint)j->smip, (GLint)j->sx, (GLint)j->sy, (GLint)j->src_z,
                        j->gd.id, j->gd.target, (GLint)j->dmip, (GLint)j->x, (GLint)j->y, (GLint)j->dst_z,
                        (GLsizei)j->w, (GLsizei)j->h, (GLsizei)j->depth);
     GLenum e = glGetError(), fallback = GL_NO_ERROR;
-    if (e) fallback = copy_blit(&j->gs, j->smip, j->src_z, j->sx, j->sy, &j->gd, j->dmip, j->dst_z, j->x, j->y, j->w, j->h, j->depth, j->sfmt, 0);
-    if (e || prior || j->w != j->rw || j->h != j->rh || j->dd != j->rd) {
+    if (e || !caps.copy_image) fallback = copy_blit(&j->gs, j->smip, j->src_z, j->sx, j->sy, &j->gd, j->dmip, j->dst_z, j->x, j->y, j->w, j->h, j->depth, j->sfmt, 0);
+    if (e || fallback || prior || j->w != j->rw || j->h != j->rh || j->dd != j->rd) {
         static unsigned logged;
         if (logged < 4) {
             ++logged;
@@ -1855,14 +2040,14 @@ static void gles_copy_now(r10_device *d, r10_resource *dst, uint32_t dst_sub, ui
         const uint8_t *check=bc && !(sx&3) && !(sy&3) && gs->internal!=gd->internal && keep_bc_on()==2 && gs->target==GL_TEXTURE_2D ? bc+(size_t)(sy/4)*pitch+(sx/4)*src->fmt->bytes : NULL;
         if(bc && !check && !(sx&3) && !(sy&3)) {
             bc+=(size_t)(sy/4)*pitch+(sx/4)*src->fmt->bytes;
-            if(gs->internal!=gd->internal) {
+            if(gs->internal!=gd->internal || !caps.copy_image) {
                 /* CopyImage may reject this, or legally copy bits with different ETC2 semantics.
                  * Re-encode original BC bytes into the destination's immutable storage format. */
                 etc_copying=1; upload_level(dst,gd,dst_sub,x,y,z,w,h,dd,bc,pitch,0); etc_copying=0;
                 return;
             }
             etc_copying=1; etc_remember(dst,gd,dst_sub,x,y,w,h,bc,pitch); etc_copying=0;
-        } else if(gs->internal!=gd->internal) {
+        } else if(gs->internal!=gd->internal || !caps.copy_image) {
             uint8_t *texels=gd->etc2 && !(x&3) && !(y&3) && dst->desc.dim==R10_DIM_TEXTURE2D && gd->target==GL_TEXTURE_2D && slayer==0 ? etc_read_back(src,gs,src_sub,sx,sy,w,h) : NULL;
             if(check) etc_read_back_check(src,texels,check,pitch,w,h);
             unsigned fmt=((gd->etc2 & ~1u)-0x9274u)/2;
@@ -1932,7 +2117,7 @@ static int gles_view_create(r10_device *d, r10_view *v)
     (void)d;
     gl_view *gv = (gl_view *)calloc(1, sizeof *gv);
     gl_res *g = res_be(v->res);
-    gv->tex = g ? g->id : 0;
+    gv->tex = g && v->res->desc.dim != R10_DIM_BUFFER ? g->id : 0;
     gv->target = g ? g->target : GL_TEXTURE_2D;
     gv->level = (int)v->first_mip;
     gv->layer = (int)v->first_layer;
@@ -1943,14 +2128,24 @@ static int gles_view_create(r10_device *d, r10_view *v)
     v->be = gv;
     return 1;
 }
-static void gles_view_destroy(r10_device *d, r10_view *v) { (void)d; free(v->be); v->be = NULL; }
+static void gles_view_destroy(r10_device *d, r10_view *v)
+{
+    (void)d;
+    gl_view *gv = (gl_view *)v->be;
+    if (gv && gv->tex && v->res->desc.dim == R10_DIM_BUFFER) {
+        gles_invalidate_textures();
+        glDeleteTextures(1, &gv->tex);
+    }
+    free(gv);
+    v->be = NULL;
+}
 
 static GLenum gl_address(uint32_t a)
 {
     switch (a) {
     case D3D10_TEXTURE_ADDRESS_MIRROR: return GL_MIRRORED_REPEAT;
     case D3D10_TEXTURE_ADDRESS_CLAMP: case D3D10_TEXTURE_ADDRESS_MIRROR_ONCE: return GL_CLAMP_TO_EDGE;
-    case D3D10_TEXTURE_ADDRESS_BORDER: return GL_CLAMP_TO_BORDER;
+    case D3D10_TEXTURE_ADDRESS_BORDER: return caps.border_clamp ? GL_CLAMP_TO_BORDER : GL_CLAMP_TO_EDGE;
     default: return GL_REPEAT;
     }
 }
@@ -1979,7 +2174,7 @@ static int gles_sampler_create(r10_device *d, r10_state_object *s)
     glSamplerParameteri(gs->id, GL_TEXTURE_WRAP_R, (GLint)gl_address(sd->address_w));
     glSamplerParameterf(gs->id, GL_TEXTURE_MIN_LOD, sd->min_lod);
     glSamplerParameterf(gs->id, GL_TEXTURE_MAX_LOD, sd->max_lod);
-    glSamplerParameterfv(gs->id, GL_TEXTURE_BORDER_COLOR, sd->border);
+    if (caps.border_clamp) glSamplerParameterfv(gs->id, GL_TEXTURE_BORDER_COLOR, sd->border);
     if (compare) {
         glSamplerParameteri(gs->id, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
         glSamplerParameteri(gs->id, GL_TEXTURE_COMPARE_FUNC, (GLint)gl_compare(sd->comparison));
@@ -1997,7 +2192,7 @@ static int gles_sampler_create(r10_device *d, r10_state_object *s)
         for (size_t i = 0; i < sizeof params / sizeof params[0]; ++i) { glGetSamplerParameteriv(gs->id, params[i], &v); glSamplerParameteri(gs->raw, params[i], v); }
         glSamplerParameterf(gs->raw, GL_TEXTURE_MIN_LOD, sd->min_lod);
         glSamplerParameterf(gs->raw, GL_TEXTURE_MAX_LOD, sd->max_lod);
-        glSamplerParameterfv(gs->raw, GL_TEXTURE_BORDER_COLOR, sd->border);
+        if (caps.border_clamp) glSamplerParameterfv(gs->raw, GL_TEXTURE_BORDER_COLOR, sd->border);
         if (anisotropic && caps.anisotropic) { float a; glGetSamplerParameterfv(gs->id, GL_TEXTURE_MAX_ANISOTROPY_EXT, &a); glSamplerParameterf(gs->raw, GL_TEXTURE_MAX_ANISOTROPY_EXT, a); }
         glSamplerParameteri(gs->raw, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT);
     }
@@ -2028,25 +2223,31 @@ static void gles_sampler_destroy(r10_device *d, r10_state_object *s)
     s->be = NULL;
 }
 
-/* A block that the shader indexes dynamically is declared with Direct3D's largest size, 4096 vec4. Drivers need to allow only 16 KB (Mali before
- * Valhall does not allow more: such programs did not link, skinned models and their light were missing). The game's buffers have less than 4 KB and
- * every index lies in them, so the block is declared with what the driver allows. */
-static void uniform_block_text(char *text)
+/* The hardware limit is as low as 16 KiB on older Mali. For the 190 SM4
+ * programs with a single dynamic cb0 the original RDEF covers the declared
+ * register range with 160..4624 bytes. Keeping the original extent avoids
+ * reserving 16/64 KiB for every skinned draw. Applies to warm shaders too. */
+static void uniform_block_text(char *text, const r10_lib_shader *lib)
 {
-    static const char decl[] = "vec4 m[4096];";
-    if (!text || !caps.max_ubo || caps.max_ubo >= 65536) return;
-    for (char *at = text; (at = strstr(at, decl)); at += sizeof decl - 1) {
-        char size[8];
-        snprintf(size, sizeof size, "%4u", (unsigned)caps.max_ubo / 16u % 10000u);
-        memcpy(at + 7, size, 4);
+    if (!text || !caps.max_ubo) return;
+    uint32_t needed = 0;
+    if (cb_trim_mode == 2 && lib->ubo_count == 1 && strstr(text, R10_DYNAMIC_UBO_DECL)) {
+        const r10_lib_ubo *ubo = (const r10_lib_ubo *)r10_lib_at(lib->ubos);
+        if (ubo->slot == 0) {
+            uint32_t size;
+            uint8_t *iface = r10_shaderlib_interface(lib, &size);
+            needed = r10_cb0_bytes(iface, size);
+            free(iface);
+        }
     }
+    r10_cb_patch(text, (uint32_t)caps.max_ubo, needed);
 }
 
 /* Text fixes the library leaves to the driver's capabilities. */
 static char *shader_text_original(const r10_lib_shader *lib)
 {
     char *text = r10_shaderlib_glsl(lib);
-    uniform_block_text(text);
+    uniform_block_text(text, lib);
     if (!text || !(lib->flags & R10_LIB_CLIP_DISTANCE)) return text;
     /* The sized redeclaration of gl_ClipDistance that GL_EXT_clip_cull_distance allows is refused by
      * Adreno's compiler ("reserved built-in name"); the built-in is used without it.  Without the
@@ -2162,6 +2363,7 @@ static GLuint shader_id(r10_shader *s)
     uint64_t start = r10_now_ns();
     const int changed = !s->type && (frag_opts() & (FRAG_LOOPS | FRAG_CLAMP | FRAG_CONTRACT | FRAG_DARK));
     char *text = shader_text_final(s->lib, s->hash, s->type != 0, SHADER_TEXT_CURRENT);
+    if (cb_trim_mode == 2) gs->cb_declared = r10_cb_declared(text);
     gs->id = text ? compile_final(s->type ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER, text, what) : 0;
     if (!gs->id && changed) {
         R10_LOG("GLES: fragopts: %s falls back to its old text", what);
@@ -2186,7 +2388,7 @@ static GLuint shader_id(r10_shader *s)
 static int gles_shader_create(r10_device *d, r10_shader *s)
 {
     (void)d;
-    if (s->type > 1) return 0;
+    if (s->type > 1 && !(s->type == 2 && s->lib->type == 1)) return 0;
     gl_current();
     gl_shader *gs = (gl_shader *)calloc(1, sizeof *gs);
     if (!gs) return 0;
@@ -2380,12 +2582,23 @@ static GLuint warm_compile_attempt(const r10_lib_shader *lib, uint64_t hash, int
 {
     char *text = shader_text_final(lib, hash, vertex, mode);
     if (!text) return 0;
+    if (caps.minor < 2) {
+        char *lowered = r10_lower_essl(text, vertex, caps.minor);
+        free(text);
+        if (!lowered) return 0;
+        text = lowered;
+    }
     int is_mediump = !vertex && strstr(text, "precision mediump float;") != NULL;
     GLuint shader = warm_gl.create_shader(vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
     const GLchar *source = (const GLchar *)text;
     warm_gl.shader_source(shader, 1, &source, NULL);
     warm_gl.compile_shader(shader);
     GLint ok = 0; warm_gl.get_shader_iv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok && cb_trim_mode == 2 && r10_cb_restore(text, (uint32_t)caps.max_ubo)) {
+        warm_gl.shader_source(shader, 1, &source, NULL);
+        warm_gl.compile_shader(shader);
+        warm_gl.get_shader_iv(shader, GL_COMPILE_STATUS, &ok);
+    }
     free(text);
     if (!ok) { warm_gl.delete_shader(shader); return 0; }
     if (mediump) *mediump = is_mediump;
@@ -2592,7 +2805,7 @@ static void warm_start(void)
         R10_LOG("GLES warm shared-context entry points unavailable");
         r10_warm_set_total(0); return;
     }
-    const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 2, EGL_NONE };
+    const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
     const EGLint pb[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
     warm_context = eglCreateContext(egl_display, egl_config, egl_context, ctx);
     if (warm_context == EGL_NO_CONTEXT) { R10_LOG("GLES warm shared EGL context unavailable"); r10_warm_set_total(0); return; }
@@ -3055,11 +3268,11 @@ static void apply_fixed_state(r10_device *d)
     if (!applied.valid || applied.blend != st->blend || (st->dirty & (R10_DIRTY_BLEND | R10_DIRTY_BLEND_FACTOR))) {
         const r10_blend_desc *b = st->blend ? &st->blend->d.blend : &default_blend;
         /* D3D10 exposes eight slots; GLES devices may expose only four. */
-        for (int i = 0; i < caps.max_draw_buffers && i < 8; ++i) {
+        for (int i = 0; i < (caps.minor < 2 ? 1 : caps.max_draw_buffers) && i < 8; ++i) {
             /* CRYO_GPU_OPTS bit 32: nothing is written, so nothing has to be blended (shadow volumes: colour mask 0, blending on). */
             uint8_t m = b->mask[i] & 15, on = b->enable[i] != 0 && (m || !(gpu_opts() & 32));
             if (!known || blend_slot[i].on != on) {
-                if (on) glEnablei(GL_BLEND, (GLuint)i); else glDisablei(GL_BLEND, (GLuint)i);
+                gles_blend_on((GLuint)i, on);
                 blend_slot[i].on = on;
             }
             if (!known) blend_slot[i].func_known = 0;
@@ -3068,14 +3281,21 @@ static void apply_fixed_state(r10_device *d)
                 const uint32_t src = scaled ? D3D10_BLEND_BLEND_FACTOR : b->src, src_alpha = scaled ? D3D10_BLEND_BLEND_FACTOR : b->src_alpha;
                 const uint32_t f[6] = { src, b->dst, src_alpha, b->dst_alpha, b->op, b->op_alpha };
                 if (!blend_slot[i].func_known || memcmp(blend_slot[i].func, f, sizeof f)) {
-                    glBlendFuncSeparatei((GLuint)i, gl_blend(src), gl_blend(b->dst), gl_blend_alpha(src_alpha), gl_blend_alpha(b->dst_alpha));
-                    glBlendEquationSeparatei((GLuint)i, gl_blend_op(b->op), gl_blend_op(b->op_alpha));
+                    if (caps.minor >= 2) {
+                        glBlendFuncSeparatei((GLuint)i, gl_blend(src), gl_blend(b->dst), gl_blend_alpha(src_alpha), gl_blend_alpha(b->dst_alpha));
+                        glBlendEquationSeparatei((GLuint)i, gl_blend_op(b->op), gl_blend_op(b->op_alpha));
+                    } else {
+                        GLenum fn[] = { gl_blend(src), gl_blend(b->dst), gl_blend_alpha(src_alpha), gl_blend_alpha(b->dst_alpha) };
+                        GLenum eq[] = { gl_blend_op(b->op), gl_blend_op(b->op_alpha) };
+                        glq_run_async(es3_blend_func, fn, sizeof fn);
+                        glq_run_async(es3_blend_equation, eq, sizeof eq);
+                    }
                     memcpy(blend_slot[i].func, f, sizeof f);
                     blend_slot[i].func_known = 1;
                 }
             }
             if (!known || blend_slot[i].mask != m) {
-                glColorMaski((GLuint)i, (m & 1) != 0, (m & 2) != 0, (m & 4) != 0, (m & 8) != 0);
+                gles_color_mask((GLuint)i, (m & 1) != 0, (m & 2) != 0, (m & 4) != 0, (m & 8) != 0);
                 blend_slot[i].mask = m;
             }
         }
@@ -3169,81 +3389,180 @@ static uint32_t stream_buffer(r10_resource *r, uint32_t lo, uint32_t hi, int tig
     return at;
 }
 
-static void bind_constant_buffers(r10_stage_state *stage, const r10_shader *s, gl_program *prog)
+/* Adreno 308 V@269 spends ~0.7 ms mapping even a 12-byte index range.
+ * Replace the whole store of a small draw-local buffer instead. GLQ copies
+ * the payload before returning and replays in draw order. Separate names for
+ * each slot keep all inputs live through the draw. Never orphan the ring. */
+static GLuint tiny_upload(r10_resource *r, unsigned slot, uint64_t start, uint64_t bytes)
 {
-    if (!s || !s->lib) return;
-    if (!prog->ubo_known) {
-        GLint blocks=0; glGetProgramiv(prog->id, GL_ACTIVE_UNIFORM_BLOCKS, &blocks);
-        for (GLint i=0;i<blocks;++i) {
-            GLint binding=0,bytes=0;
-            glGetActiveUniformBlockiv(prog->id,(GLuint)i,GL_UNIFORM_BLOCK_BINDING,&binding);
-            glGetActiveUniformBlockiv(prog->id,(GLuint)i,GL_UNIFORM_BLOCK_DATA_SIZE,&bytes);
-            if(binding>=0 && binding<32 && bytes>0) prog->ubo_bytes[binding]=(uint32_t)bytes;
-        }
-        prog->ubo_known=1;
+    if (!bytes || bytes >= 1024 || start + bytes > r->desc.width) return 0;
+    const uint8_t *src = r10_buffer_shadow(r);
+    if (!src) src = r->host_copy;
+    if (!src) return 0;
+    GLuint *buf = &tiny_buffers[slot];
+    if (!*buf) *buf = gl_name(&gl_buffer_names);
+    if (!*buf) return 0;
+    glBindBuffer(GL_COPY_WRITE_BUFFER, *buf);
+    glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)bytes, src + (uint32_t)start, GL_STREAM_DRAW);
+    return *buf;
+}
+
+static void bind_constant_buffers(r10_resource *cb, uint32_t binding, gl_program *prog, unsigned mode)
+{
+    if (!cb) return;
+    gl_res *g = res_be(cb);
+    const uint8_t *data = g->data ? g->data : r10_buffer_shadow(cb);
+    if (!data) return;
+    /* Dynamic indexing makes the translated skinned blocks 4096 vec4s.
+     * GLES requires the bound range to cover the linked block, even when
+     * the D3D buffer is shorter and every index used is in its valid range.
+     * Keep real bytes intact and define the unused tail as zero. */
+    uint32_t bytes=cb->desc.width;
+    if (bytes > (uint32_t)caps.max_ubo) {
+        static unsigned logged;
+        if (logged++ < 8) R10_LOG("GLES: a constant buffer of %u bytes, the driver allows %d", bytes, caps.max_ubo);
     }
+    const uint32_t block = binding < 32 ? prog->ubo_bytes[binding] : 0;
+    if (block > g->cb_need) g->cb_need = block;
+    bytes = r10_cb_range(mode, bytes, block, g->cb_need);
+    if (adreno_v269 && binding < GLES_UBO_BINDS) {
+        GLuint *buf = &standalone_ubo[binding];
+        if (!*buf) glGenBuffers(1, buf);
+        glBindBuffer(GL_UNIFORM_BUFFER, *buf);
+        if (bytes > cb->desc.width) {
+            uint8_t *padded = calloc(1, bytes);
+            if (!padded) return;
+            memcpy(padded, data, cb->desc.width);
+            glBufferData(GL_UNIFORM_BUFFER, bytes, padded, GL_STREAM_DRAW);
+            free(padded);
+        } else glBufferData(GL_UNIFORM_BUFFER, bytes, data, GL_STREAM_DRAW);
+        gles_bind_ubo(binding, *buf, 0, bytes, 0);
+        return;
+    }
+    uint64_t version = g->data ? g->data_version : cb->version;
+    if (!g->cb_generation || g->cb_version != version || g->cb_bytes < bytes || RING_STALE(g->cb_generation)) {
+        uint64_t before = ring_stat_copy_bytes;
+        int stale = g->cb_generation && g->cb_version == version && g->cb_bytes >= bytes;
+        if (bytes > cb->desc.width && bytes > RING_SLOT / 2 && bytes <= RING_SLOT && ring_tail_on()) {
+            g->cb_offset = ring_write_slot(data, cb->desc.width);
+            if (ring_detail) ring_cb_note(cb->desc.width, block, RING_SLOT, ring_stat_copy_bytes - before, stale);
+            g->cb_bytes = bytes;
+            g->cb_generation = ring_generation;
+            g->cb_version = version;
+            gles_bind_ubo(binding, ring_buffer, g->cb_offset, bytes, g->cb_generation);
+            return;
+        }
+        uint32_t at = ring_alloc(bytes, (uint32_t)ubo_align);
+        if (at == UINT32_MAX) return;
+        if (bytes>cb->desc.width) {
+            if (gles_lean_on()) {
+                if (!ring_write_padded(at, data, cb->desc.width, bytes)) return;
+            } else {
+                uint8_t *padded=(uint8_t *)calloc(1,bytes);
+                if(!padded) return;
+                memcpy(padded,data,cb->desc.width); ring_write(at,padded,bytes); free(padded);
+            }
+            static unsigned logged;
+            if(logged<8){++logged;R10_LOG("GLESVM UBO binding=%u source=%u block=%u padded=%u",binding,cb->desc.width,prog->ubo_bytes[binding],bytes);}
+        } else ring_write(at,data,bytes);
+        if (ring_detail) ring_cb_note(cb->desc.width, block, bytes, ring_stat_copy_bytes - before, stale);
+        g->cb_bytes=bytes;
+        g->cb_offset = at;
+        g->cb_generation = ring_generation;
+        g->cb_version = version;
+    }
+    gles_bind_ubo(binding, ring_buffer, g->cb_offset, g->cb_bytes, g->cb_generation);
+}
+
+static void bind_cb_table(r10_stage_state *stage, const r10_shader *s, gl_program *prog)
+{
+    /* No verified shortcut for these declarations. Preserve the legacy
+     * high-water A/B path only when the caller explicitly requested mode 1. */
+    const unsigned mode = cb_trim_mode == 1 ? 1 : 0;
     const r10_lib_ubo *ubos = (const r10_lib_ubo *)r10_lib_at(s->lib->ubos);
     for (uint32_t i = 0; i < s->lib->ubo_count; ++i) {
         uint32_t slot = ubos[i].slot, binding = ubos[i].binding;
         if (slot == 14 && s->lib->icb_size) {
             gl_shader *gs = (gl_shader *)s->be;
+            if (!caps.minor && binding == 30) binding = 17; /* ES 3.0 guarantees only 24 UBO slots */
             gles_bind_ubo(binding, gs->icb, 0, gs->icb_size, 0);
-            continue;
-        }
-        r10_resource *cb = slot < R10_CB_SLOTS ? stage->cb[slot] : NULL;
-        if (!cb) continue;
-        gl_res *g = res_be(cb);
-        const uint8_t *data = g->data ? g->data : r10_buffer_shadow(cb);
-        if (!data) continue;
-        /* Dynamic indexing makes the translated skinned blocks 4096 vec4s.
-         * GLES requires the bound range to cover the linked block, even when
-         * the D3D buffer is shorter and every index used is in its valid range.
-         * Keep real bytes intact and define the unused tail as zero. */
-        uint32_t bytes=cb->desc.width;
-        if (bytes > (uint32_t)caps.max_ubo) {
-            static unsigned logged;
-            if (logged++ < 8) R10_LOG("GLES: a constant buffer of %u bytes, the driver allows %d", bytes, caps.max_ubo);
-        }
-        if(binding<32 && prog->ubo_bytes[binding]>bytes) bytes=prog->ubo_bytes[binding];
-        uint64_t version = g->data ? g->data_version : cb->version;
-        if (!g->cb_generation || g->cb_version != version || g->cb_bytes < bytes || RING_STALE(g->cb_generation)) {
-            if (bytes > cb->desc.width && bytes > RING_SLOT / 2 && bytes <= RING_SLOT && ring_tail_on()) {
-                g->cb_offset = ring_write_slot(data, cb->desc.width);
-                g->cb_bytes = bytes;
-                g->cb_generation = ring_generation;
-                g->cb_version = version;
-                gles_bind_ubo(binding, ring_buffer, g->cb_offset, bytes, g->cb_generation);
-                continue;
-            }
-            uint32_t at = ring_alloc(bytes, (uint32_t)ubo_align);
-            if (at == UINT32_MAX) continue;
-            if (bytes>cb->desc.width) {
-                if (gles_lean_on()) {
-                    if (!ring_write_padded(at, data, cb->desc.width, bytes)) continue;
-                } else {
-                    uint8_t *padded=(uint8_t *)calloc(1,bytes);
-                    if(!padded) continue;
-                    memcpy(padded,data,cb->desc.width); ring_write(at,padded,bytes); free(padded);
-                }
-                static unsigned logged;
-                if(logged<8){++logged;R10_LOG("GLESVM UBO binding=%u source=%u block=%u padded=%u",binding,cb->desc.width,prog->ubo_bytes[binding],bytes);}
-            } else ring_write(at,data,bytes);
-            g->cb_bytes=bytes;
-            g->cb_offset = at;
-            g->cb_generation = ring_generation;
-            g->cb_version = version;
-        }
-        gles_bind_ubo(binding, ring_buffer, g->cb_offset, g->cb_bytes, g->cb_generation);
+        } else if (slot < R10_CB_SLOTS) bind_constant_buffers(stage->cb[slot], binding, prog, mode);
     }
 }
 
-static void bind_textures(r10_stage_state *stage, const r10_shader *s)
+static inline void bind_stage_constants(r10_stage_state *stage, const r10_shader *s, gl_program *prog, int cb0)
 {
-    if (!s || !s->lib) return;
-    const r10_lib_combined *c = (const r10_lib_combined *)r10_lib_at(s->lib->combined);
-    for (uint32_t i = 0; i < s->lib->combined_count; ++i) {
+    if (cb0 >= 0) bind_constant_buffers(stage->cb[0], (uint32_t)cb0, prog, cb_trim_mode);
+    else if (cb0 == R10_CB_TABLE) bind_cb_table(stage, s, prog);
+}
+
+/* Typed SRVs used by default_icicles. lower_buffer_textures emits a matching
+ * 1024-texel row stride. Upload directly from the GL buffer, including just
+ * the used part of the last row. PBO offsets must stay on the GL thread. */
+typedef struct {
+    GLuint buffer;
+    GLenum format, type;
+    uint32_t count, bytes;
+    uintptr_t offset;
+} typed_upload;
+
+static void upload_typed_buffer(void *arg)
+{
+    const typed_upload *u = arg;
+    GLsizei rows = (GLsizei)(u->count / 1024), tail = (GLsizei)(u->count % 1024);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, u->buffer);
+    if (rows) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, rows, u->format, u->type, (const void *)u->offset);
+    if (tail) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rows, tail, 1, u->format, u->type,
+                              (const void *)(u->offset + (uintptr_t)rows * 1024 * u->bytes));
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+}
+
+static int bind_typed_buffer(r10_view *v, unsigned unit)
+{
+    r10_resource *r = v->res;
+    gl_view *gv = (gl_view *)v->be;
+    const r10_format *f = v->fmt;
+    if (!v->buffer_count || !f->gl_internal || !format_usable(f) ||
+        ((uint64_t)v->buffer_first + v->buffer_count) * f->bytes > r->desc.width) return 0;
+    if (gv->tex && gv->buffer_version == r->version) {
+        gles_bind_texture_sampler(unit, GL_TEXTURE_2D, gv->tex, 0, 1, 1);
+        return 1;
+    }
+    uint32_t at = v->buffer_first * f->bytes;
+    GLuint buf = res_be(r)->id;
+    if (!buf || r->discards) {
+        at = stream_buffer(r, at, at + v->buffer_count * f->bytes, 1);
+        if (at == UINT32_MAX) return 0;
+        buf = ring_buffer;
+    }
+    int create = !gv->tex;
+    if (create) gv->tex = gl_name(&gl_texture_names);
+    gles_bind_texture_sampler(unit, GL_TEXTURE_2D, gv->tex, 0, 1, 1);
+    gles_active_texture(GL_TEXTURE0 + unit);
+    if (create) {
+        glTexStorage2D(GL_TEXTURE_2D, 1, f->gl_internal, 1024, (GLsizei)((v->buffer_count + 1023) / 1024));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    typed_upload u = { buf, f->gl_format, f->gl_type, v->buffer_count, f->bytes, at };
+    glq_run_async(upload_typed_buffer, &u, sizeof u);
+    gv->buffer_version = r->version;
+    return 1;
+}
+
+static void bind_textures(r10_stage_state *stage, const r10_lib_combined *c, uint32_t count)
+{
+    /* Only these two flags are constant. Resolve each view and its mip range
+     * again, even on a hit: a lazy copy may have changed the backing store. */
+    int cache = gles_cache_on(), diag = gles_diag_on();
+    for (uint32_t i = 0; i < count; ++i) {
         r10_view *v = c[i].texture >= 0 ? stage->srv[c[i].texture] : NULL;
         gl_view *gv = v ? (gl_view *)v->be : NULL;
+        if (gv && v->res->desc.dim == R10_DIM_BUFFER) {
+            if (!bind_typed_buffer(v, c[i].unit))
+                gles_bind_cached(cache, c[i].unit, GL_TEXTURE_2D, 0, 0, 1, 1);
+            continue;
+        }
         gl_res *vg = v ? res_be(lc_source(v->res)) : NULL;
         /* A texture that left the converted pack has a new name (gles_resource_store). */
         if (gv && vg && vg->id && gv->tex != vg->id && v->res->desc.dim != R10_DIM_BUFFER) { gv->tex = vg->id; gv->target = vg->target; }
@@ -3252,20 +3571,18 @@ static void bind_textures(r10_stage_state *stage, const r10_shader *s)
         GLuint id = gs ? gs->id : 0;
         if (gs && v && v->fmt->kind == R10_FMT_DEPTH && !gs->compare && gs->nearest) id = gs->nearest;
         else if (gs && gs->raw && v && v->res->fmt->srgb && void_bioshock_srgb_textures && !void_bioshock_srgb_textures()) id = gs->raw;
-        if (gv && gv->tex) {
-            gl_res *g = vg;
-            int base = gv->base, max = gv->base + gv->levels - 1;
-            int levels = g->base_level != base || g->max_level != max;
-            gles_bind_texture_sampler(c[i].unit, gv->target, gv->tex, id, 1, 1);
-            if (levels) {
+        GLuint tex = gv ? gv->tex : 0;
+        GLenum target = tex ? gv->target : GL_TEXTURE_2D;
+        gles_bind_cached(cache, c[i].unit, target, tex, id, 1, 1);
+        if (tex) {
+            int base = gv->base, max = base + gv->levels - 1;
+            if (vg->base_level != base || vg->max_level != max) {
                 gles_active_texture(GL_TEXTURE0 + c[i].unit);
-                if (g->base_level != base) { glTexParameteri(gv->target, GL_TEXTURE_BASE_LEVEL, base); g->base_level = base; }
-                if (g->max_level != max) { glTexParameteri(gv->target, GL_TEXTURE_MAX_LEVEL, max); g->max_level = max; }
+                if (vg->base_level != base) { glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, base); vg->base_level = base; }
+                if (vg->max_level != max) { glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max); vg->max_level = max; }
             }
-        } else {
-            gles_bind_texture_sampler(c[i].unit, GL_TEXTURE_2D, 0, id, 1, 1);
         }
-        gles_check("texture/sampler bind", v ? v->res : NULL);
+        if (diag) gles_check_errors("texture/sampler bind", v ? v->res : NULL);
     }
 }
 
@@ -3428,7 +3745,7 @@ static void state_difference(r10_device *d, const char *field, int slot, GLint a
 
 static void validate_draw_state(r10_device *d, const r10_draw *dr)
 {
-    if (!state_validate_enabled()) return;
+    if (caps.minor < 2 || !state_validate_enabled()) return;
     r10_state *st = &d->st;
     const r10_blend_desc *b = st->blend ? &st->blend->d.blend : &default_blend;
     const r10_depth_desc *z = st->depth ? &st->depth->d.depth : &default_depth;
@@ -3618,7 +3935,8 @@ static void viewmodel_probe(r10_state *st, r10_shader *ps)
         glGetTexParameteriv(gv->target,GL_TEXTURE_IMMUTABLE_FORMAT,&immutable);
         glGetTexParameteriv(gv->target,GL_TEXTURE_IMMUTABLE_LEVELS,&levels);
         GLenum target=gv->target==GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : gv->target;
-        glGetTexLevelParameteriv(target,gv->base,GL_TEXTURE_WIDTH,&width);
+        if (caps.minor) glGetTexLevelParameteriv(target,gv->base,GL_TEXTURE_WIDTH,&width);
+        else width = (GLint)(v->res->desc.width >> gv->base);
         R10_LOG("GLESVM tex slot=%d fmt=%s view=%s internal=%04x size=%ux%u mips=%u range=%d..%d immutable=%d/%d complete=%d decoded=%d pack=%d errors=%u",c[i].texture,v->res->fmt->name,v->fmt->name,g->internal,v->res->desc.width,v->res->desc.height,v->res->desc.mips,g->base_level,g->max_level,immutable,levels,immutable && width && g->base_level>=0 && g->max_level<levels,g->decoded,g->converted,gles_error_hits);
     }
     shadow_active = -1;
@@ -3675,6 +3993,29 @@ static int clip_enabled(void)
 #include "r10_layers.h"
 #include "r10_uifull.h"
 
+/* Also check binaries from the warm worker or disk. They can come from a
+ * successful retry with a full-width block. A mismatch sends this stage
+ * through the untrimmed table path, without penalizing any other program. */
+static void verify_cb0(gl_program *prog, const r10_shader *s, r10_gl_bindings *plan)
+{
+    int binding = plan->cb0;
+    if (binding < 0) return;
+    if (binding >= 32 || !s->be) { plan->cb0 = R10_CB_TABLE; return; }
+    gl_shader *gs = (gl_shader *)s->be;
+    if (!gs->cb_declared) {
+        char *text = shader_text_original(s->lib);
+        gs->cb_declared = r10_cb_declared(text);
+        free(text);
+    }
+    const uint32_t linked = prog->ubo_bytes[binding];
+    if (!r10_cb_verified(gs->cb_declared, &prog->ubo_bytes[binding])) {
+        plan->cb0 = R10_CB_TABLE;
+        static unsigned logged;
+        if (linked && logged++ < 12)
+            R10_LOG("GLES: full CB0 for %016llx, declared=%u linked=%u", (unsigned long long)s->hash, gs->cb_declared, linked);
+    }
+}
+
 /* The locations of the uniforms, and what is known of their values. The program is in use. */
 static void gles_program_params(gl_program *prog)
 {
@@ -3682,6 +4023,7 @@ static void gles_program_params(gl_program *prog)
     /* Direct3D SV_VertexID does not include BaseVertexLocation. GLES folds that
      * base into gl_VertexID, so translated shaders subtract cryo_base_vertex. */
     if (!prog->draw_params_known) {
+        if (!caps.minor) glq_run_async(es3_bind_program, &prog->id, sizeof prog->id);
         prog->base_vertex_loc = glGetUniformLocation(prog->id, "cryo_base_vertex");
         prog->base_instance_loc = glGetUniformLocation(prog->id, "SPIRV_Cross_BaseInstance");
         prog->a2c_loc = glGetUniformLocation(prog->id, "cryo_a2c");
@@ -3689,13 +4031,28 @@ static void gles_program_params(gl_program *prog)
         prog->light_color_loc = prog->solid == LD_PROGRAM ? glGetUniformLocation(prog->id, LD_COLOR) : -1;
         prog->light_scale_loc = prog->solid == LD_PROGRAM ? glGetUniformLocation(prog->id, LD_SCALE) : -1;
         prog->ice_loc = prog->solid == ICE_PROGRAM || prog->solid == ICE_PROGRAM + 1 ? glGetUniformLocation(prog->id, "cryo_ice") : -1;
+        prog->vs_bind = r10_gl_decode_bindings(prog->vs->lib);
+        prog->ps_bind = r10_gl_decode_bindings(prog->ps ? prog->ps->lib : NULL);
+        if (prog->vs_bind.cb0 != R10_NO_CB || prog->ps_bind.cb0 != R10_NO_CB) {
+            GLint blocks = 0;
+            glGetProgramiv(prog->id, GL_ACTIVE_UNIFORM_BLOCKS, &blocks);
+            for (GLint i = 0; i < blocks; ++i) {
+                GLint binding = 0, bytes = 0;
+                glGetActiveUniformBlockiv(prog->id, (GLuint)i, GL_UNIFORM_BLOCK_BINDING, &binding);
+                glGetActiveUniformBlockiv(prog->id, (GLuint)i, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+                if (binding >= 0 && binding < 32 && bytes > 0) prog->ubo_bytes[binding] = (uint32_t)bytes;
+            }
+            if (cb_trim_mode == 2) {
+                verify_cb0(prog, prog->vs, &prog->vs_bind);
+                verify_cb0(prog, prog->ps, &prog->ps_bind);
+            }
+        }
         prog->a2c_set = -1;
         prog->draw_params_known = 1;
     }
 }
 #include "r10_icemask.h"
 #include "r10_drawprobe.h"
-#include "r10_burn.h"
 
 /* CRYO_GLES_FRAMEDIAG=1 (test aid, needs no screen recording): one line per frame with what was recorded, one with the picture. */
 static struct { unsigned draws, issued, depth_only, equal, clears, clear_at, clear_last; uint64_t indices; uint32_t hash; float m[4]; int has_m; } fdg;
@@ -3760,15 +4117,59 @@ static void fdg_present(r10_device *d, r10_resource *bb)
     memset(&fdg, 0, sizeof fdg);
 }
 
+/* build_cryo_shaders.expand_fluid replaces the typed t0 fetches with two
+ * instanced attributes. A separate VAO keeps the normal IA cache intact. */
+static void draw_fluid(r10_device *d, const r10_draw *dr)
+{
+    const r10_view *v = d->st.vs.srv[0];
+    r10_resource *r = v ? v->res : NULL;
+    if (!r || r->desc.dim != R10_DIM_BUFFER || !v->fmt ||
+        (v->format != 2 && v->format != 10 && v->format != 11 && v->format != 13)) {
+        if (!d->disabled_gs_logged++) R10_LOG("fluid: unsupported t0 buffer, format %u", v ? v->format : 0);
+        return;
+    }
+    const uint32_t step = v->fmt->bytes;
+    const uint64_t end = 2ull * ((uint64_t)dr->first + dr->count);
+    if (end > v->buffer_count || (v->buffer_first + end) * step > r->desc.width) {
+        if (!d->disabled_gs_logged++) R10_LOG("fluid: t0 range exceeds buffer (%u, %u, %u)",
+                                              dr->first, dr->count, v->buffer_count);
+        return;
+    }
+    uint32_t at = (v->buffer_first + 2 * dr->first) * step;
+    GLuint buf = res_be(r)->id;
+    if (!buf || r->discards) {
+        at = stream_buffer(r, at, at + dr->count * 2 * step, 1);
+        if (at == UINT32_MAX) return;
+        buf = ring_buffer;
+    }
+    if (!uf_target(&d->st)) lc_bound(d);
+    glBindVertexArray(fluid_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, buf);
+    es3_attribute a = { .divisor = 1, .stride = (GLsizei)(2 * step) };
+    int integer;
+    vertex_format(v->format, &a.size, &a.type, &a.norm, &integer);
+    for (a.location = 0; a.location < 2; ++a.location) {
+        a.offset = at + a.location * step;
+        glEnableVertexAttribArray(a.location);
+        glq_run_async(es3_set_attribute, &a, sizeof a);
+    }
+    ++fdg.issued;
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)dr->count);
+    glBindVertexArray(vao);
+    static int logged;
+    if (!logged++) R10_LOG("fluid: instanced %016llx, format %u, count %u",
+                           (unsigned long long)d->st.gs.shader->hash, v->format, dr->count);
+}
+
 static void gles_draw_body(r10_device *d, const r10_draw *dr)
 {
     gl_current();
     r10_state *st = &d->st;
-    r10_shader *vs = st->vs.shader, *ps = st->ps.shader;
+    r10_shader *vs = st->gs.shader ? st->gs.shader : st->vs.shader, *ps = st->ps.shader;
     r10_view *solid_view = st->ps.srv[2];
     lh_draw(d, ps);
     if (fdg_on()) fdg_draw(st, dr, vs, ps);
-    int half = hp_mode() ? hp_wants(d, dr, ps) : 0;
+    int half = !st->gs.shader && hp_mode() ? hp_wants(d, dr, ps) : 0;
     if (hp.open && (!half || hp_other(st))) hp_flush_for(d, 1);
     if (half && lc.n && st->rtv[0]) lc_clear_first(d, st->rtv[0]->res);      /* the haze goes into another target first */
     if (hp.dirty) { st->dirty = R10_DIRTY_ALL; hp.dirty = 0; }
@@ -3849,15 +4250,20 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
     }
     viewmodel_albedo_color(st, ps);
     viewmodel_overlay_alpha(st);
-    bind_constant_buffers(&st->vs, vs, prog);
-    bind_constant_buffers(&st->ps, ps, prog);
+    bind_stage_constants(&st->vs, vs, prog, prog->vs_bind.cb0);
+    bind_stage_constants(&st->ps, ps, prog, prog->ps_bind.cb0);
     light_input_probe(st, dr);
-    bind_textures(&st->vs, vs);
-    bind_textures(&st->ps, ps);
+    if (prog->vs_bind.texture_count) bind_textures(&st->vs, prog->vs_bind.textures, prog->vs_bind.texture_count);
+    if (prog->ps_bind.texture_count) bind_textures(&st->ps, prog->ps_bind.textures, prog->ps_bind.texture_count);
     if (prog->solid == LIGHT_PROGRAM) lh_bind_over(st);
     if (prog->solid >= ICE_PROGRAM) im_bind(st, prog);
     viewmodel_probe(st, ps);
     gles_check("draw textures/constants", st->rtv[0] ? st->rtv[0]->res : NULL);
+    int probe_draw = 0;
+    if (st->gs.shader) {
+        draw_fluid(d, dr);
+        goto drawn;
+    }
     /* Vertex input */
     r10_layout *l = st->layout;
     uint32_t want = 0;
@@ -3866,18 +4272,18 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
      * still addressed from byte 0 and would fetch the wrong vertex. Instanced streams stay on the wide slice. */
     int vb_range = 0;
     int32_t vb_rebase = dr->base_vertex;
-    if (l && gles_vb_range_on() && dr->vertex_hi != 0xFFFFFFFFu && dr->vertex_hi > dr->vertex_lo) {
+    /* ES 3.0 can use compact slices for arrays and for indexed meshes whose
+     * first fetched vertex corresponds to raw index 0. No IB rewrite needed. */
+    int compact = caps.minor >= 2 || !dr->indexed || (int64_t)dr->base_vertex == dr->vertex_lo;
+    if (l && compact && gles_vb_range_on() && dr->vertex_hi != 0xFFFFFFFFu && dr->vertex_hi > dr->vertex_lo) {
         vb_range = 1;
-        for (uint32_t slot = 0; slot < R10_VB_SLOTS && vb_range; ++slot) {
-            int instanced = 0;
-            if (!(l->slot_mask & (1u << slot))) continue;
-            for (uint32_t i = 0; i < l->count; ++i) if (l->el[i].slot == slot && l->el[i].instanced) instanced = 1;
-            if (instanced) continue;
+        for (uint32_t slots = l->slot_mask & ~l->instanced_mask; slots; slots &= slots - 1) {
+            uint32_t slot = __builtin_ctz(slots);
             r10_resource *vb = st->vb[slot].buf;
             if (!vb) continue;
             if (!st->vb[slot].stride) { vb_range = 0; break; }
             gl_res *g = res_be(vb);
-            if (g->id && !vb->discards) vb_range = 0;
+            if (g->id && !vb->discards) { vb_range = 0; break; }
         }
         if (vb_range) {
             int64_t reb = (int64_t)dr->base_vertex - (int64_t)dr->vertex_lo;
@@ -3888,24 +4294,21 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
     }
     if (l) {
         int format_hit = gles_cache_on() && shadow_fmt_valid && shadow_fmt_layout == l && shadow_fmt_hash == l->hash;
-        for (uint32_t i = 0; i < l->count; ++i) {
+        want = l->location_mask;
+        if (!format_hit && caps.minor >= 2) for (uint32_t i = 0; i < l->count; ++i) {
             const r10_element *e = &l->el[i];
-            want |= 1u << e->location;
-            if (format_hit) continue;
             GLint size; GLenum type; GLboolean norm; int integer;
             vertex_format(e->format, &size, &type, &norm, &integer);
             if (integer) glVertexAttribIFormat(e->location, size, type, e->offset);
             else glVertexAttribFormat(e->location, size, type, norm, e->offset);
             glVertexAttribBinding(e->location, e->slot);
         }
-        for (uint32_t slot = 0; slot < R10_VB_SLOTS; ++slot) {
-            if (!(l->slot_mask & (1u << slot))) continue;
+        for (uint32_t slots = l->slot_mask; slots; slots &= slots - 1) {
+            uint32_t slot = __builtin_ctz(slots);
             r10_resource *vb = st->vb[slot].buf;
             uint32_t stride = st->vb[slot].stride, offset = st->vb[slot].offset;
-            int instanced = 0;
-            uint32_t step = 1;
-            for (uint32_t i = 0; i < l->count; ++i) if (l->el[i].slot == slot && l->el[i].instanced) { instanced = 1; step = l->el[i].step; }
-            if (!format_hit) glVertexBindingDivisor(slot, instanced ? step : 0);
+            int instanced = (l->instanced_mask & (1u << slot)) != 0;
+            if (!format_hit && caps.minor >= 2) glVertexBindingDivisor(slot, l->step[slot]);
             if (!vb) { gles_bind_vertex_buffer(slot, 0, 0, (GLsizei)stride); continue; }
             gl_res *g = res_be(vb);
             if (g->id && !vb->discards) gles_bind_vertex_buffer(slot, g->id, offset, (GLsizei)stride);
@@ -3915,6 +4318,11 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
                 if (instanced) { lo = offset; hi = offset + (dr->first_instance + dr->instances) * stride; }
                 else if (dr->vertex_hi == 0xFFFFFFFFu) { lo = offset; hi = vb->desc.width; }
                 else { lo = offset + dr->vertex_lo * stride; hi = offset + dr->vertex_hi * stride; tight = vb_range; }
+                if (tiny_stream && tight) {
+                    GLuint buf = tiny_upload(vb, slot, offset + (uint64_t)dr->vertex_lo * stride,
+                                             (uint64_t)(dr->vertex_hi - dr->vertex_lo) * stride);
+                    if (buf) { gles_bind_vertex_buffer(slot, buf, 0, (GLsizei)stride); continue; }
+                }
                 uint32_t at = stream_buffer(vb, lo, hi, tight);
                 if (at == UINT32_MAX) return;
                 /* tight: `at` is byte lo, and lo already includes the IA offset, so the binding starts there.
@@ -3930,13 +4338,31 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
         shadow_fmt_layout = NULL;
         shadow_fmt_hash = 0;
     }
-    for (uint32_t i = 0; i < 16; ++i) {
-        uint32_t bit = 1u << i;
-        if ((want & bit) && !(enabled_attribs & bit)) glEnableVertexAttribArray(i);
-        if (!(want & bit) && (enabled_attribs & bit)) glDisableVertexAttribArray(i);
+    for (uint32_t changed = want ^ enabled_attribs; changed; changed &= changed - 1) {
+        uint32_t i = __builtin_ctz(changed);
+        if (want & (1u << i)) glEnableVertexAttribArray(i);
+        else glDisableVertexAttribArray(i);
     }
     enabled_attribs = want;
-    if (d->frame == 120) {
+    if (caps.minor < 2 && l) {
+        /* No separate vertex bindings or base vertex. Fold positive bases into
+         * per-vertex byte offsets. A negative base is rebased in the IB below. */
+        const unsigned base = !vb_range && dr->indexed && dr->base_vertex > 0 ? (unsigned)dr->base_vertex : 0;
+        if (base) gles_set_base_vertex(prog, 0);
+        for (uint32_t i = 0; i < l->count; ++i) {
+            const r10_element *e = &l->el[i];
+            const gles_vb_shadow *vb = &shadow_vb[e->slot];
+            if (!vb->valid || !vb->buf) { glDisableVertexAttribArray(e->location); enabled_attribs &= ~(1u << e->location); continue; }
+            es3_attribute a = { .location = e->location, .divisor = e->instanced ? e->step : 0, .stride = vb->stride,
+                                .offset = vb->offset + e->offset + (e->instanced ? 0 : base * vb->stride) };
+            int integer;
+            vertex_format(e->format, &a.size, &a.type, &a.norm, &integer);
+            a.integer = integer;
+            glBindBuffer(GL_ARRAY_BUFFER, vb->buf);
+            glq_run_async(es3_set_attribute, &a, sizeof a);
+        }
+    }
+    if (d->frame == 120 && menu_probe_on()) {
         static unsigned probe;
         if (probe < 2) {
             const r10_state_object *ds = st->depth, *rs = st->raster;
@@ -3994,7 +4420,7 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
             ++probe;
         }
     }
-    int probe_draw = dp_every() > 0;
+    probe_draw = dp_every() > 0;
     if (probe_draw) dp_begin(st, dr);
     validate_draw_state(d, dr);
     if (half) hp_redirect(d);
@@ -4009,19 +4435,46 @@ static void gles_draw_body(r10_device *d, const r10_draw *dr)
         int wide = st->ib_format == 42;
         uint32_t isize = wide ? 4 : 2;
         uintptr_t offset = st->ib_offset + (uintptr_t)dr->first * isize;
-        if (g->id && !ib->discards) gles_bind_element_buffer(g->id);
-        else {
-            uint32_t at = stream_buffer(ib, (uint32_t)offset, (uint32_t)offset + dr->count * isize, 0);
+        if (caps.minor < 2 && dr->base_vertex < 0) {
+            const uint8_t *src = r10_buffer_shadow(ib);
+            if (!src) src = ib->host_copy;
+            if (!src || offset > ib->desc.width || dr->count > (ib->desc.width - offset) / isize) return;
+            uint32_t bytes = dr->count * isize;
+            uint32_t at = ring_alloc(bytes, 4);
             if (at == UINT32_MAX) return;
+            uint8_t *rebased = malloc(bytes);
+            if (!rebased) return;
+            for (uint32_t k = 0; k < bytes; k += isize) {
+                uint32_t index = 0;
+                memcpy(&index, src + offset + k, isize);
+                if (index != (wide ? UINT32_MAX : UINT16_MAX)) index += dr->base_vertex;
+                memcpy(rebased + k, &index, isize);
+            }
+            ring_write(at, rebased, bytes);
+            free(rebased);
             gles_bind_element_buffer(ring_buffer);
-            offset += at;
+            offset = at;
+        } else if (g->id && !ib->discards) gles_bind_element_buffer(g->id);
+        else {
+            GLuint buf = tiny_stream ? tiny_upload(ib, R10_VB_SLOTS, st->ib_offset + (uint64_t)dr->first * isize,
+                                                   (uint64_t)dr->count * isize) : 0;
+            if (buf) { gles_bind_element_buffer(buf); offset = 0; }
+            else {
+                uint32_t at = stream_buffer(ib, (uint32_t)offset, (uint32_t)offset + dr->count * isize, 0);
+                if (at == UINT32_MAX) return;
+                gles_bind_element_buffer(ring_buffer);
+                offset += at;
+            }
         }
         if (vb_range && vb_rebase != dr->base_vertex)
             gles_set_base_vertex(prog, vb_rebase);
         ++fdg.issued;
         if (dropped) goto drawn;
         if(gpustats_on()) gs_draw(st, dr, half ? hp.fbo : bound_fbo, draw_dsv(st), st->rtv[0] ? res_be(st->rtv[0]->res)->internal : 0);
-        if (light == LD_NORMAL && ld.quad_now) {
+        if (caps.minor < 2) {
+            es3_elements e = { mode, wide ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, (GLsizei)dr->count, (GLsizei)dr->instances, offset };
+            glq_run_async(es3_draw_elements, &e, sizeof e);
+        } else if (light == LD_NORMAL && ld.quad_now) {
             ld_draw_cmd c = { 0, mode, (GLsizei)dr->count, wide ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, offset,
                               (GLsizei)dr->instances, vb_range ? vb_rebase : dr->base_vertex };
             ld.quad = glq_hold_cmd(ld_run_draw, &c, sizeof c, "light quad");
@@ -4092,7 +4545,7 @@ static void gles_clear_rtv_now(r10_device *d, r10_view *v, const float color[4])
     gs_end(); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
     bound_fbo = 0xFFFFFFFFu;
     clear_prepare();
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gles_color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     if (gpu_opts() & 1) {
         const GLenum attachment = GL_COLOR_ATTACHMENT0;
         glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
@@ -4120,7 +4573,7 @@ static int clear_stencil_preserving_depth(r10_view *v,uint8_t stencil)
     GLboolean clip=caps.clip_distance?clip_enabled():0;
     if(caps.clip_distance)glDisable(GL_CLIP_DISTANCE0_EXT);
     glDisable(GL_CULL_FACE);glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
-    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glDisable(GL_SAMPLE_COVERAGE);glDisable(GL_SAMPLE_MASK);glDisable(GL_RASTERIZER_DISCARD);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);glDisable(GL_SAMPLE_COVERAGE);if (caps.minor) glDisable(GL_SAMPLE_MASK);glDisable(GL_RASTERIZER_DISCARD);
     glEnable(GL_STENCIL_TEST);glStencilMask(255);glStencilFunc(GL_ALWAYS,stencil,255);glStencilOp(GL_REPLACE,GL_REPLACE,GL_REPLACE);
     uint32_t w=v->res->desc.width>>v->first_mip,h=v->res->desc.height>>v->first_mip;
     if(gpustats_on()){gs_key k={0};k.w=w?w:1;k.h=h?h:1;k.depth=2;k.stencil=1;k.write=1;gs_end();gs_start(k,bound_fbo);++gs_current.draws;++gs_draws;++gs_quads;++gs_stencil;}
@@ -4155,7 +4608,7 @@ static int clear_depth_by_quad(r10_view *v, uint32_t flags, float depth, uint8_t
     GLboolean clip = caps.clip_distance ? clip_enabled() : 0;
     if (clip) glDisable(GL_CLIP_DISTANCE0_EXT);
     glDisable(GL_CULL_FACE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
-    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE); glDisable(GL_SAMPLE_COVERAGE); glDisable(GL_SAMPLE_MASK); glDisable(GL_RASTERIZER_DISCARD);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE); glDisable(GL_SAMPLE_COVERAGE); if (caps.minor) glDisable(GL_SAMPLE_MASK); glDisable(GL_RASTERIZER_DISCARD);
     if ((flags & D3D10_CLEAR_STENCIL) && v->fmt->stencil) {
         glEnable(GL_STENCIL_TEST); glStencilMask(255); glStencilFunc(GL_ALWAYS, stencil, 255); glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
     } else glDisable(GL_STENCIL_TEST);
@@ -4369,7 +4822,6 @@ static uint32_t gles_present(r10_device *d, r10_resource *bb, uint32_t interval)
     lh_frame(d);
     lc_frame(d, bb);
     if (dp_every() > 0) { int every = dp_every(); glq_run_async(dp_frame_gl, &every, sizeof every); }
-    burn_frame(d);
     static int mediump_present_logged;
     static unsigned etc_presents; static uint64_t etc_last_n;
     if(etc_stats.n && (!(etc_presents++%300) || etc_last_n!=etc_stats.n)) {
@@ -4405,7 +4857,7 @@ static uint32_t gles_present(r10_device *d, r10_resource *bb, uint32_t interval)
             R10_LOG("GLES: window buffers %dx%d for a picture of %ux%u, panel %dx%d", (int)w, (int)h, bb->desc.width, bb->desc.height, (int)panel_w, (int)panel_h);
         }
     }
-    if (d->frame == 120 && bb && bb->desc.width && bb->desc.height && g && g->id) {
+    if (d->frame == 120 && menu_probe_on() && bb && bb->desc.width && bb->desc.height && g && g->id) {
         uint32_t bw = bb->desc.width, bh = bb->desc.height;
         uint8_t *px = (uint8_t *)calloc((size_t)bw * bh, 4);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
@@ -4465,7 +4917,7 @@ static uint32_t gles_present(r10_device *d, r10_resource *bb, uint32_t interval)
     bound_fbo = 0xFFFFFFFFu;
     applied.valid = 0;
     glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE);
-    glDisablei(GL_BLEND, 0); glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gles_blend_on(0, 0); gles_color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -4616,7 +5068,7 @@ static int fsr_failed;
 static int fsr_prepare(void)
 {
     if (fsr_easu_program) return 1;
-    if (fsr_failed) return 0;
+    if (fsr_failed || !caps.minor) return 0;
     GLuint easu = compile(GL_FRAGMENT_SHADER, r10_fsr_easu_es, "FSR1 EASU");
     GLuint rcas = compile(GL_FRAGMENT_SHADER, r10_fsr_rcas_es, "FSR1 RCAS");
     GLuint pe = easu ? link(present_vs, easu, "FSR1 EASU program") : 0;
@@ -4665,7 +5117,7 @@ static int gles_upscale(r10_device *d, r10_resource *bb, uint32_t sw, uint32_t s
     uint32_t easu[16], rcas[4];
     r10_fsr_constants(easu, rcas, (float)sw, (float)sh, (float)w, (float)h, (float)w, (float)h, sharpness);
     glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE);
-    glDisablei(GL_BLEND, 0); glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gles_blend_on(0, 0); gles_color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glViewport(0, 0, (GLsizei)w, (GLsizei)h);
     gles_bind_texture_sampler(0, GL_TEXTURE_2D, 0, 0, 0, 1);
     /* EASU: back buffer region -> temporary texture */
@@ -4708,11 +5160,11 @@ static float *fd_depth_read(r10_view *v,uint32_t *w,uint32_t *h,unsigned *error)
     if(!prog){*error=0xfffffffdu;return NULL;}
     GLint draw,read,program,vp[4],active,binding,sampler;GLboolean mask[4];
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_VIEWPORT,vp);glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
-    glActiveTexture(GL_TEXTURE0);glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding);glGetIntegerv(GL_SAMPLER_BINDING,&sampler);glGetBooleani_v(GL_COLOR_WRITEMASK,0,mask);
+    glActiveTexture(GL_TEXTURE0);glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding);glGetIntegerv(GL_SAMPLER_BINDING,&sampler);glGetBooleanv(GL_COLOR_WRITEMASK, mask);
     GLenum enables[]={GL_DEPTH_TEST,GL_STENCIL_TEST,GL_SCISSOR_TEST,GL_CULL_FACE,GL_SAMPLE_ALPHA_TO_COVERAGE,GL_SAMPLE_COVERAGE,GL_SAMPLE_MASK,GL_RASTERIZER_DISCARD};GLboolean enabled[8];
-    for(int i=0;i<8;++i){enabled[i]=glIsEnabled(enables[i]);glDisable(enables[i]);}
-    GLboolean blend=glIsEnabledi(GL_BLEND,0),clip=caps.clip_distance?glIsEnabled(GL_CLIP_DISTANCE0_EXT):0;
-    glDisablei(GL_BLEND,0);if(caps.clip_distance)glDisable(GL_CLIP_DISTANCE0_EXT);glColorMaski(0,1,1,1,1);
+    for(int i=0;i<8;++i){if (!caps.minor && enables[i] == GL_SAMPLE_MASK) { enabled[i] = 0; continue; } enabled[i]=glIsEnabled(enables[i]);glDisable(enables[i]);}
+    GLboolean blend=glIsEnabled(GL_BLEND),clip=caps.clip_distance?glIsEnabled(GL_CLIP_DISTANCE0_EXT):0;
+    gles_blend_on(0, 0);if(caps.clip_distance)glDisable(GL_CLIP_DISTANCE0_EXT);gles_color_mask(0,1,1,1,1);
     if(!depth_sampler){glGenSamplers(1,&depth_sampler);glSamplerParameteri(depth_sampler,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glSamplerParameteri(depth_sampler,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glSamplerParameteri(depth_sampler,GL_TEXTURE_COMPARE_MODE,GL_NONE);}
     if(!tex){glGenTextures(1,&tex);glBindTexture(GL_TEXTURE_2D,tex);glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA32F,192,88);glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);}
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo);glViewport(0,0,192,88);glUseProgram(prog);
@@ -4728,9 +5180,9 @@ static float *fd_depth_read(r10_view *v,uint32_t *w,uint32_t *h,unsigned *error)
     }
     glUniform2i(size_loc,*w,*h);glBindTexture(GL_TEXTURE_2D,res_be(v->res)->id);glBindSampler(0,depth_sampler);glDrawArrays(GL_TRIANGLES,0,3);
     float *out=malloc(192*88*16);glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);if(out)glReadPixels(0,0,192,88,GL_RGBA,GL_FLOAT,out);*error=glGetError();
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);glUseProgram(program);glViewport(vp[0],vp[1],vp[2],vp[3]);glBindTexture(GL_TEXTURE_2D,binding);glBindSampler(0,sampler);glActiveTexture(active);glColorMaski(0,mask[0],mask[1],mask[2],mask[3]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);glUseProgram(program);glViewport(vp[0],vp[1],vp[2],vp[3]);glBindTexture(GL_TEXTURE_2D,binding);glBindSampler(0,sampler);glActiveTexture(active);gles_color_mask(0,mask[0],mask[1],mask[2],mask[3]);
     gles_shadow_reset();
-    for(int i=0;i<8;++i)if(enabled[i])glEnable(enables[i]);if(blend)glEnablei(GL_BLEND,0);if(clip)glEnable(GL_CLIP_DISTANCE0_EXT);
+    for(int i=0;i<8;++i)if(enabled[i])glEnable(enables[i]);if(blend)gles_blend_on(0, 1);if(clip)glEnable(GL_CLIP_DISTANCE0_EXT);
     *w=192;*h=88;if(calibrated<0)*error=0xfffffffcu;if(*error){free(out);return NULL;}return out;
 }
 /* One-frame readback uses its own FBO and restores the read binding. */

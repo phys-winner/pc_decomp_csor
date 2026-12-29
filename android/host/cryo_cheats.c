@@ -69,11 +69,13 @@ static menu_float_t touch_options[] = {
     { "port_ammo_counter", -1, 0, 0.0f, 1.0f },
     { "port_ui_full", -1, UINT32_C(0x3f800000), 0.0f, 1.0f },
     { "port_gamma", -1, UINT32_C(0x3f800000), 0.0f, 1.0f },
-    { "port_aim_tap", -1, UINT32_C(0x3f800000), 0.0f, 1.0f }
+    { "port_aim_tap", -1, UINT32_C(0x3f800000), 0.0f, 1.0f },
+    { "port_gamepad_speed", -1, UINT32_C(0x42c80000), 25.0f, 250.0f },
+    { "port_aim_assist", -1, 0, 0.0f, 1.0f }
 };
 static const char *touch_preference_names[] = { "touchSensitivity", "touchInvertY", "touchScale", "touchOpacity",
     "touchEnabled", "touchWeaponGesture", "sprintByStick", "touchIdleFade",
-    "fov", "weaponSize", "iceOpacity", "ammoCounter", "uiFull", "gameGamma", "touchAimTap" };
+    "fov", "weaponSize", "iceOpacity", "ammoCounter", "uiFull", "gameGamma", "touchAimTap", "gamepadSpeed", "aimAssist" };
 /* Whole numbers only: switches, choices and the sliders that show degrees or percent. */
 #define TOUCH_OPTION_WHOLE(i) ((i) == 1 || (i) >= 4)
 static int layout_edit_index = -1;
@@ -504,6 +506,22 @@ int cryo_light_half_lines(void)
     return __atomic_load_n(&host_light_half_value, __ATOMIC_ACQUIRE) ? 500 : 0;
 }
 
+/* Keep the applied audio preference across old save loads. The guest
+ * initializes audio_reverb to 0 before reading config.cfg, so wait for the
+ * first menu. The draft _sys_audio_reverb does not count until Apply. */
+static void poll_audio_reverb(int editing_options)
+{
+    static int index = -1, saved = -1;
+    if (!editing_options && saved < 0) return;
+    float current;
+    if (!script_float("audio_reverb", &index, &current) || !isfinite(current)) return;
+    if (editing_options) {
+        if (current == 0.f || current == 1.f) saved = (int)current;
+    } else if (current != (float)saved) {
+        script_set_float("audio_reverb", &index, (float)saved);
+    }
+}
+
 static void poll_menu_settings(void)
 {
     poll_gyro_runtime_state();
@@ -524,6 +542,7 @@ static void poll_menu_settings(void)
         __atomic_store_n(&host_gauge_y_bits, bits, __ATOMIC_RELEASE);
     }
     int editing_options = script_float("menu_active", &menu_script_index, &menu_active) && menu_active >= 0.5f;
+    poll_audio_reverb(editing_options);
     /* A mode of -1 tells the options page that this device has no gyroscope ("No sensor"). */
     int no_gyro = !__atomic_load_n(&host_gyro_available, __ATOMIC_ACQUIRE);
     if (__atomic_load_n(&host_gyro_java_seeded, __ATOMIC_ACQUIRE)) {
@@ -614,10 +633,10 @@ static void poll_menu_settings(void)
     float haze;
     float light_half;
     if (script_float("port_light_half", &light_half_script_index, &light_half) && isfinite(light_half)) {
-        int value = light_half >= 0.5f;
+        int value = light_half < 0.5f ? 0 : light_half < 1.5f ? 1 : 2;
         if (!host_light_half_ready || editing_options) {
             if (!host_light_half_ready || value != __atomic_load_n(&host_light_half_value, __ATOMIC_ACQUIRE))
-                void_log("[cryo] half-size light %s", value ? "on" : "off");
+                void_log("[cryo] half-size light %s", value == 2 ? "on (economy)" : value ? "on" : "off");
             __atomic_store_n(&host_light_half_value, value, __ATOMIC_RELEASE);
             host_light_half_ready = 1;
         } else if (light_half != (float)__atomic_load_n(&host_light_half_value, __ATOMIC_ACQUIRE)) {

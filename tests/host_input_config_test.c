@@ -8,6 +8,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#define setenv(key, value, overwrite) _putenv_s(key, value)
+#define mkdir(path, mode) _mkdir(path)
+#endif
 
 void cryo_prepare_game_tree(const char *game);
 void void_input_key(uint32_t vk, int down);
@@ -20,6 +25,8 @@ int void_cryo_menu_slot(uint32_t index, uint32_t count, uint32_t *addr);
 void void_cryo_note_draws(unsigned draws);
 jlong Java_org_cryostasis_port_GameActivity_nativeTouchContext(JNIEnv *env, jclass cls);
 int cryo_test_log_has(const char *text);
+void cryo_test_mode(int mode);
+void cryo_test_advance_ms(unsigned ms);
 static int mkdir_p(const char *path);
 jboolean Java_org_cryostasis_port_GameActivity_nativeGamepad(JNIEnv *env, jclass cls,
     jboolean present, jint buttons, jint left_trigger, jint right_trigger,
@@ -36,7 +43,9 @@ enum {
     ACTION_MOVE = 2,
     ACTION_SCROLL = 8,
     BUTTON_PRIMARY = 1,
-    BUTTON_SECONDARY = 2
+    BUTTON_SECONDARY = 2,
+    BUTTON_BACK = 8,
+    BUTTON_FORWARD = 16
 };
 
 static jboolean mouse_sample(int source, int action, int buttons, float rel_x, float rel_y,
@@ -213,7 +222,9 @@ static void test_config(const char *root)
         expect_value(text, "r.motionblur", "0", "first launch motion blur off");
         expect_value(text, "v.sx", "2340", "presentation width");
         expect_value(text, "v.sy", "1080", "presentation height");
-        expect_value(text, "r.aspectratio", "2.166667", "presentation aspect");
+        /* cryo_aspect.c applies the viewport ratio live. Since the wide-canvas
+         * fix, startup only seeds this value when it is absent on disk. */
+        expect_value(text, "r.aspectratio", "1.600000", "player's stored aspect kept on first launch");
         free(text);
     }
     text = read_file(init, NULL);
@@ -245,7 +256,15 @@ static void test_config(const char *root)
         expect_value(text, "r.motionblur", "0", "motion blur stays off");
         expect_value(text, "v.sx", "1920", "presentation width follows the screen");
         expect_value(text, "v.sy", "1080", "presentation height follows the screen");
-        expect_value(text, "r.aspectratio", "1.777778", "16:9 aspect");
+        expect_value(text, "r.aspectratio", "1.600000", "player's stored aspect kept on resolution change");
+        free(text);
+    }
+    expect(write_file(config, "@v.sx = 0\n@v.sy = 0\n"), "config without aspect");
+    cryo_prepare_game_tree(root);
+    text = read_file(config, NULL);
+    expect(text != NULL, "read newly seeded aspect");
+    if (text) {
+        expect_value(text, "r.aspectratio", "1.777778", "seed missing aspect for 16:9");
         free(text);
     }
     cryo_prepare_game_tree("C:\\Games\\Cryostasis-port-test");
@@ -374,7 +393,21 @@ static void test_physical_mouse(void)
            "mouse wheel back");
     void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
     expect(dz == -120 && !(buttons[0] & 0x80) && !(buttons[1] & 0x80), "mouse wheel previous and release");
+    uint8_t keys[256];
+    mouse_sample(MOUSE_SOURCE, ACTION_MOVE, BUTTON_BACK | BUTTON_FORWARD, 0, 0, 0, 0, 0, 1);
+    void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
+    void_input_keyboard_snapshot(keys);
+    expect(buttons[3] && buttons[4] && down_key(keys, 0x64) && down_key(keys, 0x65),
+           "mouse side buttons reach DI and F13/F14 on the binding page");
+    mouse_sample(MOUSE_RELATIVE, ACTION_MOVE, BUTTON_FORWARD, 0, 0, 0, 0, 0, 0);
+    void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
+    void_input_keyboard_snapshot(keys);
+    expect(!buttons[3] && buttons[4] && !down_key(keys, 0x64) && down_key(keys, 0x65),
+           "side buttons release independently");
     mouse_sample(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
+    void_input_keyboard_snapshot(keys);
+    expect(!buttons[4] && !down_key(keys, 0x65), "mouse disconnect releases side button and binding");
 }
 
 static void test_touch(void)
@@ -425,10 +458,10 @@ static void test_gamepad(void)
     expect(down_key(keys, 0x21), "gamepad flashlight");
     expect((buttons[0] & 0x80) && (buttons[1] & 0x80), "gamepad fire and aim");
     expect(dz == 120, "gamepad next weapon");
-    usleep(40000);
+    cryo_test_advance_ms(40);
     void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
-    expect(dx >= 4 && dx <= 40, "gamepad look yaw");
-    expect(dy <= -4 && dy >= -40, "gamepad look pitch");
+    expect(dx == 58, "gamepad look yaw");
+    expect(dy == -22, "gamepad look pitch");
     expect(Java_org_cryostasis_port_GameActivity_nativeGamepad(NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0) == JNI_TRUE,
            "gamepad disconnect");
     void_input_keyboard_snapshot(keys);
@@ -448,6 +481,7 @@ static void test_menu_cursor(void)
     expect(!void_cryo_menu_slot(16, 16, &slot), "menu slot rejects past the count");
     expect(slot == 0x87E1998u + 12u, "rejected slot leaves the address");
     expect(!void_cryo_menu_slot(0, 0x1001u, &slot), "menu slot rejects a huge table");
+    cryo_test_mode(3);
     void_input_cursor_visible(0);
     expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 3,
            "hidden cursor stays pointer UI");
@@ -469,19 +503,19 @@ static void test_menu_cursor(void)
         void_input_mouse_snapshot(&dx, &dy, &dz, buttons);
         expect(!(buttons[0] & 0x80), "menu click release");
     }
-    for (int i = 0; i < 23; ++i) void_cryo_note_draws(46);
+    for (int i = 0; i < 30; ++i) void_cryo_note_draws(200);
     expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 3,
-           "menu draws stay pointer UI");
-    for (int i = 0; i < 23; ++i) void_cryo_note_draws(200);
-    expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 3,
-           "a short scene does not enter play");
-    void_cryo_note_draws(200);
+           "draw count cannot enter play");
+    cryo_test_mode(2);
     expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 2,
-           "a level's draws publish gameplay");
+           "level-ready publishes gameplay");
     void_input_cursor_visible(0);
     expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 2,
            "ShowCursor does not leave a level");
     for (int i = 0; i < 24; ++i) void_cryo_note_draws(46);
+    expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 2,
+           "draw count cannot leave play");
+    cryo_test_mode(3);
     expect((Java_org_cryostasis_port_GameActivity_nativeTouchContext(NULL, NULL) & 3) == 3,
            "the menu publishes pointer UI again");
 }
@@ -491,6 +525,7 @@ int main(int argc, char **argv)
     const char *root = argc > 1 ? argv[1] : "/data/local/tmp/cryo-host-fixture";
     printf("host input config test\n");
     test_config(root);
+    cryo_test_mode(2);
     test_keyboard();
     test_physical_mouse();
     test_touch();

@@ -59,6 +59,7 @@ static int hp_kind(void) { return !(hp_opts() & HP_SMALL) ? hp.quality : hp.qual
 
 static int hp_mode(void)
 {
+    if (caps.minor < 2) return 0;
     if (!hp.asked) {
         hp.asked = 1;
         hp.quality = hp_ask();

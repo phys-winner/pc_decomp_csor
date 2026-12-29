@@ -42,7 +42,8 @@ void sub_0040B7F8(void)
     RECOMP_ICALL(MEM32(MEM32(device) + 228));
     RECOMP_CALL(sub_00483580);
     uint32_t flags = MEM32(SURFACES) + 664;
-    for (int32_t i = 0; i < (int32_t)MEM32(0x877E150); ++i, flags += 716) {
+    int32_t count = (int32_t)MEM32(0x877E150);
+    for (int32_t i = 0; i < count; ++i, flags += 716) {
         __builtin_prefetch(GPTR(flags + 8 * 716));
         if (!(MEM32(flags) & 0x8000000)) continue;
         PUSH32(g_esp, (uint32_t)i);
@@ -51,6 +52,7 @@ void sub_0040B7F8(void)
         g_esp += 8;
         RECOMP_CALL(sub_0048DAD0);
         flags = MEM32(SURFACES) + 664 + 716 * (uint32_t)i;
+        count = (int32_t)MEM32(0x877E150);
     }
     g_ecx = device = MEM32(DEVICE);
     RECOMP_ICALL(MEM32(MEM32(device) + 232));
@@ -72,15 +74,23 @@ static void save_variable(uint32_t slot)
 
 static void draw_bodies(uint32_t needed, uint32_t banned)
 {
-    uint32_t light = MEM32(SCENE_LIGHT), list = MEM32(LIST);
-    for (int32_t i = 0; i < (int32_t)MEM32(list + 20); ++i, list = MEM32(LIST)) {
+    uint32_t light = MEM32(SCENE_LIGHT), word = 4 * (light >> 5), bit = 1u << (light & 31);
+    /* No guest call runs while scanning unlit bodies. After either draw the
+     * list, its size and the light-pass flag can all have changed. */
+    for (int32_t i = 0; ; ++i) {
+        uint32_t list = MEM32(LIST);
+        int32_t count = (int32_t)MEM32(list + 20);
+        if (i >= count) return;
         uint32_t body = MEM32(list + 12) + 264 * (uint32_t)i;
         if (MEM32(SCENE_FLAGS) & 2) {
-            if (i + 4 < (int32_t)MEM32(list + 20)) {
-                __builtin_prefetch(GPTR(body + 8 * 264 + 244));
-                __builtin_prefetch(GPTR(MEM32(body + 4 * 264 + 244) + 4 * (light >> 5)));
+            for (;; ++i, body += 264) {
+                if (count - i > 4) {
+                    __builtin_prefetch(GPTR(body + 8 * 264 + 244));
+                    __builtin_prefetch(GPTR(MEM32(body + 4 * 264 + 244) + word));
+                }
+                if (MEM32(MEM32(body + 244) + word) & bit) break;
+                if (i + 1 == count) return;
             }
-            if (!(MEM32(MEM32(body + 244) + 4 * (light >> 5)) >> (light & 31) & 1)) continue;
         }
         int32_t character = (int32_t)MEM32(body + 100);
         if (character < 0) {
@@ -169,7 +179,14 @@ void sub_00406E6A(void)
     uint32_t *point_at = GPTR(MEM32(POINT_AT)), *face_of = GPTR(MEM32(FACE_OF)), *points = GPTR(MEM32(POINTS)), number = 0;
     for (int32_t i = 0; i < count; ++i) {
         uint32_t face = faces[i], first = ranges[2 * face], size = ranges[2 * face + 1];
-        for (uint32_t k = 0; k < size; ++k, ++number) {
+        uint32_t k = 0;
+        for (; size - k >= 4; k += 4, number += 4) {
+            const uint32x4_t steps = {0, 3, 6, 9};
+            vst1q_u32(point_at + first + k, vaddq_u32(vdupq_n_u32(3 * number), steps));
+            vst1q_u32(face_of + number, vdupq_n_u32(face));
+            memcpy(points + 3 * number, places + 3 * (first + k), 48);
+        }
+        for (; k < size; ++k, ++number) {
             point_at[first + k] = 3 * number;
             face_of[number] = face;
             memcpy(points + 3 * number, places + 3 * (first + k), 12);

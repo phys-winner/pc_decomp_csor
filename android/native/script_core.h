@@ -116,6 +116,12 @@ static inline __attribute__((always_inline)) const float *plain(uint32_t kind, u
     return kind == 0 ? (const float *)GPTR(value) : &zero;
 }
 
+/* The order of the operands matches the guest, including for addition and multiplication. */
+static inline float script_arithmetic(uint32_t code, float a, float b)
+{
+    return code == 6 ? b * a : code == 4 ? b + a : code == 5 ? a - b : a / b;
+}
+
 /* All ops of a parsed expression. Returns the number of ops done here; needs g_esp below everything in use.
  * Copies, sums, products and quotients of plain operands are done in place, without a stack frame. */
 static inline uint32_t script_evaluate(uint32_t expression, uint32_t parsed, uint32_t value)
@@ -135,7 +141,7 @@ static inline uint32_t script_evaluate(uint32_t expression, uint32_t parsed, uin
             else {
                 float b = *plain(kind_b, pair >> 16, at + 12, value);
                 if (__builtin_expect(pair >> 31, 0)) b = -b;
-                r = code == 6 ? b * a : code == 4 ? b + a : code == 5 ? a - b : a / b;
+                r = script_arithmetic(code, a, b);
             }
             *(float *)GPTR(to == 1 ? value : REGISTERS + (to & 0xFFF) * 4u) = r;
             ++backedges;

@@ -41,11 +41,15 @@ static const struct target targets[] = {
     { "Data/Scripts/menu/menu_saveload.s", "menu_saveload_scroll.txt", "float port_save_scroll", "   if (dx > NUM_SAVES) return" },
     { "Data/Scripts/menu/menu.s", "menu_main_title.txt", "CRYOSTASIS", "simpletexture \"TEXTURE_TEXT_PATH\\diary.tga\"" },
     { "Data/Scripts/menu/menu_gui.s", "menu_gui_cursor.txt", "float port_hide_cursor = 0", "   window.x = mouse_pos_x" },
+    { "Data/Scripts/sounds/reverb.sndshader", "reverb.txt", "procedure Sound_SetReverb", "procedure SetParam_OccludeFilter" },
     { "Data/Scripts/game/saveconfig.s", "saveconfig_settings.txt", "   str_ax = \"@port_qa_cheats\"", "   str_ax = \"@r.subtitles\"" },
     { "Data/Scripts/game/loadsave.s", "loadsave_save_names.txt", "procedure SaveGameMenu", "procedure SaveGame(" },
     { "Data/Scripts/game/ricochet.s", "ricochet_params.txt", "procedure InitRicochetParams", "procedure ReflectVector" },
     { "Data/Scripts/g_config_vars.s", "config_variables.txt", "float port_qa_cheats", "float hitfx_lifetime" },
     { "Data/Scripts/text/EN/interface/menu.cfg", "menu_text_en.txt", "procedure OPTIONMENU_TEXT_QACHEATS", NULL },
+    { "Data/Scripts/gfx/Shots/ppsh.gfx", "ppsh_smoke.txt", "procedure GFX_Player_PPSH_Smokes", "procedure GFX_PPSH_Heat.Run" },
+    { "Data/Scripts/game/shots.s", "player_lights.txt", "procedure CLIENT_Shot_END", "procedure Shot_AddShells" },
+    { "Data/Scripts/game/ch_shots.s", "enemy_lights.txt", "procedure Fire_Make", "procedure Shells_Make" },
     { NULL, NULL, NULL, NULL }
 };
 
@@ -179,6 +183,16 @@ static const char *close_line(const char *start)
     return NULL;
 }
 
+static int write_script(const char *out_dir, const char *name, const char *data, size_t n)
+{
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%s", out_dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = fwrite(data, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
+}
+
 static int write_fragment(const char *out_dir, const struct target *target, const char *patched, size_t n)
 {
     char path[2048];
@@ -310,7 +324,7 @@ int main(int argc, char **argv)
         }
         if (!strcmp(t->relative, "Data/Scripts/text/EN/interface/menu.cfg") &&
             (!strstr(patched, "procedure OPTIONMENU_TEXT_FPSLIMIT") || !strstr(patched, "str_ax = \"FPS limit: \"") ||
-             !strstr(patched, "str_ax = \"Half-size light: \""))) {
+             !strstr(patched, "str_ax = \"Lighting: \""))) {
             fprintf(stderr, "English FPS limit label is missing\n");
             free(original); free(patched); return 44;
         }
@@ -351,8 +365,8 @@ int main(int argc, char **argv)
             free(original); free(patched); return 49;
         }
         if (!strcmp(t->relative, "Data/Scripts/text/EN/interface/menu.cfg") &&
-            !strstr(patched, "str_ax = \"Half-size light: \"")) {
-            fprintf(stderr, "English half-size light label missing\n");
+            (!strstr(patched, "state_text \"Normal\"") || !strstr(patched, "state_text \"Economy\""))) {
+            fprintf(stderr, "English lighting labels missing\n");
             free(original); free(patched); return 47;
         }
         if (!strcmp(t->relative, "Data/Scripts/menu/menu_options.s")) {
@@ -365,8 +379,11 @@ int main(int argc, char **argv)
                 strstr(patched, "case 3;   call OPTIONMENU_STATE_OFF") && light && light > row && light < audio &&
                 !strstr(light + 1, "state_cmd = \"@port_light_half\"") &&
                 strstr(light, "get_value   \"@port_light_half\"") &&
-                strstr(light, "case 0;   call OPTIONMENU_STATE_OFF") &&
-                strstr(light, "case 1;   call OPTIONMENU_STATE_ON") &&
+                strstr(light, "case 0;   call OPTIONMENU_STATE_LIGHTFULL") &&
+                strstr(light, "case 1;   state_text \"1/2\"") &&
+                strstr(light, "case 2;   call OPTIONMENU_STATE_LIGHTECO") &&
+                (strstr(patched, "menu_state_max = 2\n   state_cmd = \"@port_light_half\"") ||
+                 strstr(patched, "menu_state_max = 2\r\n   state_cmd = \"@port_light_half\"")) &&
                 strstr(light, "state_cmd = \"@port_fps_limit\"") &&
                 strstr(light, "get_value \"@port_fps_limit\"") &&
                 strstr(light, "OPTIONMENU_TEXT_FPSLIMIT") &&
@@ -377,7 +394,9 @@ int main(int argc, char **argv)
             if (!vulkan) return 5;
             memcpy(vulkan, original, n + 1);
             setenv("BIOSHOCK_RENDERER", "vulkan", 1);
-            good = good && cryo_menu_patch(t->relative, &vulkan, &vulkan_n) == 1 && !strstr(vulkan, "port_haze") &&
+            good = good && cryo_menu_patch(t->relative, &vulkan, &vulkan_n) == 1 &&
+                !strstr(vulkan, "state_cmd = \"@port_haze\"") &&
+                !strstr(vulkan, "state_cmd = \"@port_light_half\"") &&
                 !strstr(vulkan, "state_cmd = \"@port_fps_limit\"") &&
                 strstr(vulkan, "state_cmd = \"@port_gauge_y\"") && roundtrip_endings(t, original, n);
             unsetenv("BIOSHOCK_RENDERER");
@@ -385,6 +404,14 @@ int main(int argc, char **argv)
             if (!good) { fprintf(stderr, "GLES light/FPS rows or fixed Video-page spacing are wrong (Vulkan has neither row)\n"); free(original); free(patched); return 21; }
             const char *sound_page = strstr(patched, "procedure Menu_Options_Game");
             const char *sound_var = sound_page ? strstr(sound_page, "state_cmd = \"@temp_view\"") : NULL;
+            const char *apply = strstr(patched, "procedure Apply_Audio_Settings");
+            const char *set = apply ? strstr(apply, "set_value \"@audio_reverb\"") : NULL;
+            const char *reset = set ? strstr(set, "call Reset_System_Settings") : NULL;
+            const char *save = reset ? strstr(reset, "if (next_options_state = 10) call SaveConfig") : NULL;
+            if (!save || !strstr(save, "pop ax") || strstr(save + 1, "if (next_options_state = 10) call SaveConfig")) {
+                fprintf(stderr, "Audio Apply while leaving Options must save the confirmed value\n");
+                free(original); free(patched); return 55;
+            }
             if (!sound_var || sound_var < audio || light >= audio) {
                 fprintf(stderr, "Video FPS and Sound headroom do not have distinct page variables\n");
                 free(original); free(patched); return 50;
@@ -447,8 +474,26 @@ int main(int argc, char **argv)
         }
         if (!strcmp(t->relative, "Data/Scripts/menu/menu_options.s")) {
             const char *controls = strstr(patched, "procedure Menu_Options_Controls_Touch");
+            const char *assist = strstr(patched, "state_cmd = \"@port_aim_assist\"");
+            const char *gyro_gate = controls ? strstr(controls, "if (port_gyro_mode >= 0)") : NULL;
             const char *movement = strstr(patched, "procedure Menu_Options_Controls_Movement");
+            const char *misc = strstr(patched, "procedure Menu_Options_Controls_Misc");
+            const char *video = strstr(patched, "procedure Menu_Options_Video");
+            const char *mouse = strstr(patched, "state_cmd = \"@c.mousespeed\"");
+            const char *stick = strstr(patched, "state_cmd = \"@port_gamepad_speed\"");
+            if (!misc || !mouse || !stick || !video || misc >= mouse || mouse >= stick || stick >= video ||
+                count_text(patched, "state_cmd = \"@port_gamepad_speed\"") != 1 ||
+                strstr(patched, "state_cmd = \"@c.joystickdeadzone\"") ||
+                !strstr(stick, "get_value \"@port_gamepad_speed\"") ||
+                !strstr(stick, "strf \"Gamepad look speed (%.0f): \"")) {
+                fprintf(stderr, "expected a gamepad slider next to mouse speed on the non-touch controls page\n");
+                free(original); free(patched); return 44;
+            }
             if (!controls || !movement || controls >= movement ||
+                !assist || !gyro_gate || controls >= assist || assist >= gyro_gate || gyro_gate >= movement ||
+                count_text(patched, "state_cmd = \"@port_aim_assist\"") != 1 ||
+                !strstr(assist, "get_value \"@port_aim_assist\"") || !strstr(assist, "str_ax = \"Aim assist: \"") ||
+                strstr(controls, "if (port_touch_show") ||
                 !strstr(patched, "Options_Controls_Mode = 9) call Menu_Options_Controls_Touch") ||
                 !strstr(patched, "Render_OptionCButton(660, 26+96, 9)") ||
                 !strstr(controls, "@port_gyro_enabled") || !strstr(controls, "@port_gyro_mode") ||
@@ -459,7 +504,7 @@ int main(int argc, char **argv)
                 !strstr(controls, "case 1; state_text \"Always\"") ||
                 !strstr(controls, "case 2; state_text \"While firing\"") ||
                 strstr(movement, "@port_gyro_enabled") || !strstr(movement, "call OPTIONMENU_TEXT_FORWARD")) {
-                fprintf(stderr, "seven touch rows, fourth sub-tab, or unchanged key bindings are missing\n");
+                fprintf(stderr, "touch rows, independent aim assist, fourth sub-tab, or unchanged key bindings are missing\n");
                 free(original); free(patched); return 31;
             }
             setenv("PORT_OPTION_TEXT_LANGUAGE", "ru", 1);
@@ -468,6 +513,10 @@ int main(int argc, char **argv)
             if (!russian) return 5;
             memcpy(russian, original, n + 1);
             if (cryo_menu_patch(t->relative, &russian, &russian_n) != 1 ||
+                !strstr(russian, "state_cmd = \"@port_aim_assist\"") ||
+                !strstr(russian, "\x8F\xAE\xAC\xAE\xE9\xEC \xA2 \xAF\xE0\xA8\xE6\xA5\xAB\xA8\xA2\xA0\xAD\xA8\xA8: ") ||
+                !strstr(russian, "state_cmd = \"@port_gamepad_speed\"") ||
+                !strstr(russian, "\x91\xAA\xAE\xE0\xAE\xE1\xE2\xEC \xA3\xA5\xA9\xAC\xAF\xA0\xA4\xA0 (%.0f): ") ||
                 !strstr(russian, "\x83\xA8\xE0\xAE\xE1\xAA\xAE\xAF") ||
                 !strstr(russian, "\x90\xA5\xA6\xA8\xAC") ||
                 !strstr(russian, "\x97\xE3\xA2\xE1\xE2") ||
@@ -490,6 +539,43 @@ int main(int argc, char **argv)
         }
         long file_delta = (long)count_declarations(patched, "float") - (long)count_declarations(original, "float");
         long file_strings = (long)count_declarations(patched, "string") - (long)count_declarations(original, "string");
+        if (strstr(t->relative, "reverb.sndshader")) {
+            char *bad = strdup(original);
+            size_t bad_n = n;
+            if (!bad || file_delta || file_strings || !strstr(bad, "ForcedReverb>0")) return 56;
+            *strstr(bad, "ForcedReverb>0") = 'X';
+            *strstr(original, "ForcedReverb>0") = 'X';
+            if (cryo_menu_patch(t->relative, &bad, &bad_n) != -1 || bad_n != n || memcmp(bad, original, n)) return 57;
+            free(bad);
+        }
+        if (strstr(t->relative, "shots.s")) {
+            char *bad = strdup(original);
+            size_t bad_n = n;
+            if (!bad || file_delta || file_strings || !strstr(bad, "create_light")) return 53;
+            setenv("BIOSHOCK_RENDERER", "vulkan", 1);
+            if (cryo_menu_patch(t->relative, &bad, &bad_n) || bad_n != n || memcmp(bad, original, n)) return 54;
+            unsetenv("BIOSHOCK_RENDERER");
+            *strstr(bad, "create_light") = 'X';
+            *strstr(original, "create_light") = 'X';
+            if (cryo_menu_patch(t->relative, &bad, &bad_n) != -1 || bad_n != n || memcmp(bad, original, n)) return 55;
+            free(bad);
+        }
+        if (!strcmp(t->relative, "Data/Scripts/gfx/Shots/ppsh.gfx")) {
+            /* A modified last anchor must also leave the earlier emission
+             * sites alone, otherwise opacity and particle count disagree. */
+            char *last = strstr(original, "_call math.triangle(0, 32, -1, 0)");
+            if (!last || file_delta || file_strings) return 45;
+            *last = 'X';
+            char *broken = strdup(original);
+            size_t broken_n = n;
+            if (!broken || cryo_menu_patch(t->relative, &broken, &broken_n) != -1 ||
+                broken_n != n || memcmp(broken, original, n)) {
+                fprintf(stderr, "partial patch of incompatible PPSh smoke script\n");
+                return 46;
+            }
+            free(broken);
+            *last = '_';
+        }
         int repeated = 0;
         for (const struct target *u = targets; u < t; ++u) repeated |= !strcmp(u->relative, t->relative);
         if (!repeated) { declaration_delta += file_delta; string_delta += file_strings; }
@@ -569,7 +655,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "safe touch-only menu hitbox expansion missing\n");
             free(original); free(patched); return 15;
         }
-        if (!write_fragment(argv[2], t, patched, patched_n)) {
+        if ((t == targets && !write_script(argv[2], "options_en.s", patched, patched_n)) ||
+            (!strcmp(t->relative, "Data/Scripts/game/saveconfig.s") &&
+             !write_script(argv[2], "saveconfig.s", patched, patched_n)) ||
+            !write_fragment(argv[2], t, patched, patched_n)) {
             fprintf(stderr, "could not write fragment for %s\n", t->relative);
             free(original); free(patched); return 7;
         }
@@ -596,7 +685,9 @@ int main(int argc, char **argv)
         !strstr(ru_source, "str_ax = \"\x84\xEB\xAC\xAA\xA0: \"") || !strstr(ru_source, "state_text \"\x8E\xE0\xA8\xA3\xA8\xAD\xA0\xAB\xEC\xAD\xA0\xEF\"") ||
         !strstr(ru_source, "state_text \"\x8F\xAE\xAB\xAE\xA2\xA8\xAD\xAD\xA0\xEF\"") || !strstr(ru_source, "state_text \"\x97\xA5\xE2\xA2\xA5\xE0\xE2\xAD\xA0\xEF\"") ||
         !strstr(ru_source, "str_ax = \"\x8B\xA8\xAC\xA8\xE2 FPS: \"") ||
-        !strstr(ru_source, "str_ax = \"\x91\xA2\xA5\xE2 \xA2 \xAF\xAE\xAB\xE0\xA0\xA7\xAC\xA5\xE0\xA0: \"") ||
+        !strstr(ru_source, "str_ax = \"\x8E\xE1\xA2\xA5\xE9\xA5\xAD\xA8\xA5: \"") ||
+        !strstr(ru_source, "state_text \"\x8E\xA1\xEB\xE7\xAD\xAE\xA5\"") ||
+        !strstr(ru_source, "state_text \"\x9D\xAA\xAE\xAD\xAE\xAC\xA8\xEF\"") ||
         !write_fragment(argv[2], &ru_target, ru_source, ru_patched_n)) {
         fprintf(stderr, "real RU menu.cfg labels are not CP866 or served size is wrong\n");
         free(ru_source);
@@ -621,6 +712,10 @@ int main(int argc, char **argv)
         strstr(options, "port_options_end_y") || strstr(options, "port_options_scroll") ||
         strstr(options, "window.y -= port_options")) {
         fprintf(stderr, "real menu_options.s labels or fixed page geometry are missing\n");
+        free(options);
+        return 12;
+    }
+    if (!write_script(argv[2], "options_ru.s", options, options_n)) {
         free(options);
         return 12;
     }
@@ -697,7 +792,7 @@ int main(int argc, char **argv)
         return 24;
     }
     printf("PASS script variable budget vs original: floats %+ld (limit 8), strings %+ld (limit 0)\n", declaration_delta, string_delta);
-    puts("PASS half-size light: default on; stored 0 displays off, stored 1 displays on; setting saved");
+    puts("PASS lighting: normal, half (default), economy, setting saved");
     puts("Cryo menu patch: source anchors unique; LF/CRLF, idempotence, served-size and missing-anchor checks passed");
     return 0;
 }

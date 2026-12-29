@@ -1,9 +1,9 @@
-/* UT3 ARM64 host: shared declarations for the Win32 HLE runtime.
+/* ARM host: shared declarations for the Win32 HLE runtime.
  *
  * Model: the lifted x86 code runs on global registers (recomp_types.h). One
  * guest thread owns the machine at a time (void_machine_enter/leave), exactly
  * the native32 model the Windows build validated; every guest VA is an offset
- * into the 4 GiB window at VOID_GUEST_BASE. Imports resolve to host functions
+ * into the reserved window at VOID_GUEST_BASE. Imports resolve to host functions
  * at synthetic VAs; a host function reads its arguments from the guest stack,
  * leaves the result in g_eax (g_edx) and pops like the original convention.
  */
@@ -29,6 +29,7 @@ enum {
 };
 uint64_t void_perf_now_ns(void);
 void void_perf_add(int kind, uint64_t ns, uint64_t bytes);
+void void_perf_add_calls(int kind, uint64_t calls, uint64_t bytes);
 void void_perf_frame_end(uint32_t frame);
 uint64_t void_perf_calls(int kind);
 /* CRYO_SPIKE_TRACE=1. Flag stays 0 until void_spike_arm; unset hooks only load it. */

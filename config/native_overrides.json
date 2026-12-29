@@ -462,7 +462,17 @@
       "source": "android/native/fmod_reverb.c"
     },
     {
+      "symbol": "sub_0A0384CF",
+      "module": "fmodex",
+      "source": "android/native/fmod_dsp_graph.c"
+    },
+    {
       "symbol": "sub_0A02352E",
+      "module": "fmodex",
+      "source": "android/native/fmod_mixer.c"
+    },
+    {
+      "symbol": "sub_0A080CA0",
       "module": "fmodex",
       "source": "android/native/fmod_mixer.c"
     },
@@ -473,6 +483,11 @@
     },
     {
       "symbol": "sub_0A081230",
+      "module": "fmodex",
+      "source": "android/native/fmod_mixer.c"
+    },
+    {
+      "symbol": "sub_0A081430",
       "module": "fmodex",
       "source": "android/native/fmod_mixer.c"
     },
@@ -493,6 +508,11 @@
     },
     {
       "symbol": "sub_00408625",
+      "module": "cryostasis",
+      "source": "android/native/vertex_streams.c"
+    },
+    {
+      "symbol": "sub_00407AA4",
       "module": "cryostasis",
       "source": "android/native/vertex_streams.c"
     },
@@ -750,6 +770,11 @@
       "symbol": "sub_005DC930",
       "module": "cryostasis",
       "source": "android/native/near_geometry.c"
+    },
+    {
+      "symbol": "sub_005F1080",
+      "module": "cryostasis",
+      "source": "android/native/decal_geometry.c"
     },
     {
       "symbol": "sub_0051E210",

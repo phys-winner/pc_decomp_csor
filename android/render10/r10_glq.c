@@ -25,7 +25,7 @@ int glq_active;
 /* Who is asking: the thread pointer, not a __thread flag. In a library loaded with dlopen every __thread access calls the
  * linker's resolver, and there are three of them in each of 10000 calls per frame. */
 void *_Atomic glq_gl_tp;
-#define glq_tp() __builtin_thread_pointer()
+#include "r10_thread_id.h"
 #define glq_on_gl_thread (atomic_load_explicit(&glq_gl_tp, memory_order_relaxed) == glq_tp())
 
 typedef void (*glq_rp)(void *);
@@ -42,7 +42,7 @@ enum { H_INLINE = 0, H_OWN = 1, H_SYNC = 2, H_NAMED = 4 };
 /* 16 bytes: a frame has 10000 commands, and both threads read or write all of it. What only some commands need lies in front of the
  * payload: the name (checked runs, H_NAMED), the block of an owned payload, the arguments of a synchronous call. */
 typedef struct glq_hdr {
-    glq_rp rp;
+    _Alignas(8) glq_rp rp;
     uint32_t bytes;     /* all of the command behind the header, a multiple of 8 */
     uint32_t kind;
 } glq_hdr;
@@ -286,9 +286,9 @@ static uint64_t glq_enqueue_locked(glq_rp rp, const char *name, const void *src,
     h->bytes = inline_n;
     h->kind = (sync_args ? H_SYNC : own ? H_OWN : H_INLINE) | (named ? H_NAMED : 0);
     uint8_t *dst = (uint8_t *)(h + 1);
-    if (named) { memcpy(dst, &name, 8); dst += 8; }
-    if (sync_args) memcpy(dst, &sync_args, 8);
-    else if (own) memcpy(dst, &block, 8);
+    if (named) { memcpy(dst, &name, sizeof name); dst += 8; }
+    if (sync_args) memcpy(dst, &sync_args, sizeof sync_args);
+    else if (own) memcpy(dst, &block, sizeof block);
     else if (payload) {
         if (n && src) memcpy(dst, src, n);
         if (nb && blob) memcpy(dst + n, blob, nb);
@@ -587,8 +587,8 @@ static void glq_replay(glq_chunk *c)
             const uint32_t how = kind & 3u;
             uint32_t n = h->bytes;
             void *ext = NULL;
-            if (kind & H_NAMED) { memcpy(&glq_last_name, arg, 8); arg += 8; n -= 8; }
-            if (how != H_INLINE) { memcpy(&ext, arg, 8); n = 0; }
+            if (kind & H_NAMED) { memcpy(&glq_last_name, arg, sizeof glq_last_name); arg += 8; n -= 8; }
+            if (how != H_INLINE) { memcpy(&ext, arg, sizeof ext); n = 0; }
             if (!glq_div.on || !glq_div_take(h->rp, how, arg, n, ext)) {
                 h->rp(how == H_INLINE ? (void *)arg : ext);
                 if (glq_half.capture && how == H_INLINE) glq_capture_add(h->rp, arg, n);
@@ -749,6 +749,37 @@ void glq_load_fence_ext(EGLDisplay dpy)
 
 #define R10_GLQ_IMPLEMENTATION
 #include "r10_glq_gen.h"
+
+/* Preserve the GL calls and their order. A unit change plus its texture and
+ * optional sampler share one queue entry, also during capture and replay.
+ * The checked/synchronous modes keep a separate record per entry point. */
+typedef struct {
+    GLuint unit, tex, sampler;
+    GLenum target;
+    int activate, set_sampler;
+} glq_texture;
+
+static void glq_rp_texture(void *p)
+{
+    const glq_texture *a = p;
+    if (a->activate) glActiveTexture(GL_TEXTURE0 + a->unit);
+    glBindTexture(a->target, a->tex);
+    if (a->set_sampler) glBindSampler(a->unit, a->sampler);
+}
+
+void glq_bind_texture(GLuint unit, GLenum target, GLuint tex, GLuint sampler, int activate, int set_sampler)
+{
+    if (glq_slow) {
+        if (activate) glq_glActiveTexture(GL_TEXTURE0 + unit);
+        glq_glBindTexture(target, tex);
+        if (set_sampler) glq_glBindSampler(unit, sampler);
+        return;
+    }
+    glq_texture a = { unit, tex, sampler, target, activate, set_sampler };
+    if (!glq_active || glq_on_gl_thread) { glq_rp_texture(&a); return; }
+    glq_enqueue(glq_rp_texture, "texture", &a, sizeof a);
+}
+
 #include "r10_glq_capture.h"
 
 /* ------------------------------------------------------------------ surfaces, swap */
@@ -1106,6 +1137,31 @@ static void glq_rp_bufsub(void *p)
 {
     struct { GLenum target; GLintptr offset; GLsizeiptr size; uint32_t has; } *a = p;
     glBufferSubData(a->target, a->offset, a->size, a->has ? (const void *)(a + 1) : NULL);
+}
+/* The V@269 driver stalls for seconds per frame on tiny glBufferSubData
+ * writes to the stream ring. The allocator already fences reuse of these bytes.
+ * Map and unmap on the GL owner thread, keeping the queue's source copy alive. */
+static void write_ring(GLintptr offset, GLsizeiptr size, const void *data)
+{
+    void *dst = glMapBufferRange(GL_COPY_WRITE_BUFFER, offset, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (dst) {
+        memcpy(dst, data, size);
+        if (glUnmapBuffer(GL_COPY_WRITE_BUFFER)) return;
+    }
+    glBufferSubData(GL_COPY_WRITE_BUFFER, offset, size, data);
+}
+typedef struct { GLintptr offset; GLsizeiptr size; } ring_write_cmd;
+static void glq_rp_ring(void *p)
+{
+    ring_write_cmd *a = p;
+    write_ring(a->offset, a->size, a + 1);
+}
+void glq_write_ring(GLintptr offset, GLsizeiptr size, const void *data)
+{
+    if (size <= 0) return;
+    if (!glq_active || glq_on_gl_thread) { write_ring(offset, size, data); return; }
+    ring_write_cmd a = { offset, size };
+    glq_enqueue2(glq_rp_ring, "ring write", &a, sizeof a, data, (uint32_t)size);
 }
 void glq_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data)
 {

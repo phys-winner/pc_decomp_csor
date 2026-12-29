@@ -27,8 +27,9 @@ static inline uint8_t cryo_key_dik(uint8_t code)
     return code < 84 ? code : code < CRYO_KEY_LMB ? high[code - 84] : 0;
 }
 
-/* Keys that no keyboard on Android sends: F13-F15 and the Japanese and Brazilian ones. */
-enum { CRYO_KEY_SPARE = 87, CRYO_KEY_SPARE_LAST = 97 };
+/* F13 and F14 are the two mouse side buttons in the game's binding menu.
+ * Keep them out of automatic repairs. F15 and the regional keys remain spare. */
+enum { CRYO_KEY_SPARE = 89, CRYO_KEY_SPARE_LAST = 97 };
 
 enum {
     CRYO_ACT_FORWARD, CRYO_ACT_BACKWARD, CRYO_ACT_LEFT, CRYO_ACT_RIGHT, CRYO_ACT_JUMP, CRYO_ACT_RUN, CRYO_ACT_CROUCH,

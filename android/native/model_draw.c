@@ -96,6 +96,22 @@ static inline head judge(uint32_t batch, uint32_t flags, int blended)
     if (src) over(&h, src);
     return h;
 }
+/* A pass without fading only consumes one signed material index. Read the
+ * overrides in reverse application order and stop at the first valid one.
+ * The full state is still written before drawing or returning to the guest. */
+static inline int16_t variant_index(uint32_t batch, uint32_t flags, int blended, uint32_t offset)
+{
+    uint32_t number, src = node_overlay(batch, &number);
+    int16_t index;
+    if (src && (index = s16(src + offset)) >= 0) return index;
+    if (!(flags & 0x60u) || !blended) {
+        if ((index = s16(0x006DCA04u + offset)) >= 0) return index;
+    } else {
+        if ((flags & 0x40u) && (index = s16(0x006DCA94u + offset)) >= 0) return index;
+        if ((flags & 0x20u) && (index = s16(0x006DCA4Cu + offset)) >= 0) return index;
+    }
+    return offset ? -1 : s16(batch + 0x48);
+}
 /* 4996B0, 471980, 4985C0 and 496D40 of the node, written out */
 static void write_state(uint32_t batch, uint32_t flags, int blended)
 {
@@ -200,18 +216,22 @@ void sub_00405628(void)
         uint32_t mat = own, m = material(own);
         const int variants = MEM32(m + 0x2A4) == ~0u;
         if (variants || faded) {
-            head h;
-            if (fixed) h = (head){ s16(STATE), s16(STATE + 2), f32(STATE + 4) };
-            else h = judge(batch, MEM32(m + 0x29C), blended);
-            if (faded && !(0.0f < h.mix && h.from != h.to && h.to >= 0)) continue;
-            if (variants) { mat = MEM32(MEM32(m + 0x2B0) + 4u * (uint32_t)(int32_t)(flags & 0x100000u ? h.to : h.from)); m = material(mat); }
+            uint32_t offset = (flags & 0x100000u) ? 2 : 0;
+            int32_t index;
+            if (faded) {
+                head h = fixed ? (head){ s16(STATE), s16(STATE + 2), f32(STATE + 4) } : judge(batch, MEM32(m + 0x29C), blended);
+                if (!(0.0f < h.mix && h.from != h.to && h.to >= 0)) continue;
+                index = offset ? h.to : h.from;
+            } else index = fixed ? s16(STATE + offset) : variant_index(batch, MEM32(m + 0x29C), blended, offset);
+            if (variants) { mat = MEM32(MEM32(m + 0x2B0) + 4u * (uint32_t)index); m = material(mat); }
         }
         uint32_t bits = MEM32(m + 0x298);
-        if (MEM32(0x006DCAE4u)) { mat = MEM32(0x006DCAE4u); m = material(mat); }
         if (MEM32(batch + 0x64) & 0x2000u) bits |= 8u;
         if ((bits & 0x10u) || (bits & avoid) || (bits & need) != need) continue;
 
         /* the batch is drawn */
+        uint32_t replacement = MEM32(0x006DCAE4u);
+        if (replacement) { mat = replacement; m = material(mat); }
         WRITE_STATE();
         int new_material = last_material != mat, bound = 0, scaled = 0;
         const int new_node = last_node != MEM32(batch + 0x4C);

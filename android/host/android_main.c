@@ -593,7 +593,7 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
         mode = "gles";
     }
 #endif
-    /* The native Direct3D 10 renderer (android/render10): OpenGL ES 3.2, or Vulkan 1.1 on the system
+    /* The native Direct3D 10 renderer (android/render10): OpenGL ES 3.0+, or Vulkan 1.1 on the system
      * driver, Mesa Turnip (Adreno) or Mesa PanVK (Mali). */
     int turnip = !strcmp(mode, "vulkan-turnip"), panvk = !strcmp(mode, "vulkan-panvk");
     int vulkan = !strcmp(mode, "vulkan") || turnip || panvk;
@@ -653,11 +653,11 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
          * nothing here is a player setting. */
         static const char *const allowed[] = { "VOID_TRACE_CALLS", "CRYO_AUDIO_METER", "CRYO_AUDIO_MARGIN_MS", "CRYO_PCM_DUMP_SEC", "BIOSHOCK_LEGACY_WAKE", "VOID_GUEST_CORES", "VOID_GUEST_PIN_EVERY",
                                                "CRYO_FMOD_PRODUCER", "CRYO_FMOD_RATE", "CRYO_FMOD_NATIVE", "CRYO_FMOD_MP3", "CRYO_FMOD_BATCH", "CRYO_JUMP_DIRECT",
-                                               "CRYO_GLES_FRAMEDIAG", "CRYO_GLES_FRAGOPTS", "CRYO_GLES_AB", "CRYO_GLES_LIGHTHALF", "CRYO_GLES_WINSCALE", "CRYO_GLES_HALFPART", "CRYO_GLES_HALFOPTS", "CRYO_GLES_LIGHTOPTS", "CRYO_GLES_CLIPSYNC", "CRYO_SNOW_CUT", "CRYO_GLES_DRAWPROBE", "CRYO_FMOD_ROUTELOOP_NATIVE", "CRYO_FMOD_DECODELOOP_NATIVE", "CRYO_FMOD_GAINLOOP_NATIVE", "CRYO_FMOD_REVERB_FULL_NATIVE", "CRYO_FMOD_REVERB_NATIVE", "CRYO_FMOD_SSEMIX_NATIVE", "CRYO_FMOD_SIMD", "CRYO_FMOD_VERIFY", "CRYO_FMOD_RECORD", "CRYO_FMOD_HEADROOM", "CRYO_GPU_OPTS", "CRYO_SPIKE_TRACE", "CRYO_READ_AHEAD", "CRYO_OPEN_CACHE", "CRYO_FRAMEDUMP", "CRYO_FRAMEDUMP_INPUT", "CRYO_PERF_BENCH", "CRYO_PERF_CMD", "CRYO_FPS_DIAG", "CRYO_FPS_MODE", "CRYO_FPS_GRID", "CRYO_GLES_CACHE", "CRYO_GLES_VB_RANGE", "CRYO_FMOD_UNLOCK", "CRYO_FMOD_LOAN", "CRYO_STREAM_TRACE", "CRYO_GLES_LEAN", "CRYO_GLES_GPUSTATS", "CRYO_GLES_PASSLOG", "CRYO_GLES_TILESAVE", "CRYO_GLES_LIGHTDIRECT", "CRYO_LIGHT_RECT", "CRYO_GLES_MEDIUMP", "CRYO_TEST_NO_BC", "CRYO_GLES_THREAD", "CRYO_GLES_THREAD_FRAMES", "CRYO_GLES_THREAD_CHECK", "CRYO_GLES_THREAD_SYNCALL", "CRYO_GLES_THREAD_QUERY", "CRYO_GLQ_BATCH", "CRYO_NATIVE", "CRYO_NATIVE_VERIFY", "CRYO_VM_WORKAROUND", "CRYO_EFFECT_PUBLISH_ALL", "CRYO_EFFECT_LAZY", "CRYO_GLES_RING_TAIL", "CRYO_R10_STREAM_RINGS", "CRYO_GLQ_FAST", "CRYO_WARM", "CRYO_GLES_LAZYCOPY", "CRYO_GLES_LAYERS", "CRYO_GLES_LAYERCHECK", "CRYO_GLES_LAYERSTAT", "CRYO_GLES_BURN", "CRYO_SCALE_CAP",
+                                               "CRYO_GLES_FRAMEDIAG", "CRYO_GLES_FRAGOPTS", "CRYO_GLES_AB", "CRYO_GLES_LIGHTHALF", "CRYO_GLES_WINSCALE", "CRYO_GLES_HALFPART", "CRYO_GLES_HALFOPTS", "CRYO_GLES_LIGHTOPTS", "CRYO_GLES_CLIPSYNC", "CRYO_SNOW_CUT", "CRYO_GLES_DRAWPROBE", "CRYO_FMOD_ROUTELOOP_NATIVE", "CRYO_FMOD_DECODELOOP_NATIVE", "CRYO_FMOD_GAINLOOP_NATIVE", "CRYO_FMOD_REVERB_FULL_NATIVE", "CRYO_FMOD_REVERB_NATIVE", "CRYO_FMOD_SSEMIX_NATIVE", "CRYO_FMOD_SIMD", "CRYO_FMOD_VERIFY", "CRYO_FMOD_RECORD", "CRYO_FMOD_HEADROOM", "CRYO_GPU_OPTS", "CRYO_SPIKE_TRACE", "CRYO_READ_AHEAD", "CRYO_OPEN_CACHE", "CRYO_FRAMEDUMP", "CRYO_FRAMEDUMP_INPUT", "CRYO_PERF_BENCH", "CRYO_PERF_CMD", "CRYO_FPS_DIAG", "CRYO_FPS_MODE", "CRYO_FPS_GRID", "CRYO_GLES_CACHE", "CRYO_GLES_VB_RANGE", "CRYO_FMOD_UNLOCK", "CRYO_FMOD_LOAN", "CRYO_STREAM_TRACE", "CRYO_GLES_LEAN", "CRYO_GLES_GPUSTATS", "CRYO_GLES_PASSLOG", "CRYO_GLES_TILESAVE", "CRYO_GLES_LIGHTDIRECT", "CRYO_LIGHT_RECT", "CRYO_GLES_MEDIUMP", "CRYO_TEST_NO_BC", "CRYO_GLES_THREAD", "CRYO_GLES_THREAD_FRAMES", "CRYO_GLES_THREAD_CHECK", "CRYO_GLES_THREAD_SYNCALL", "CRYO_GLES_THREAD_QUERY", "CRYO_GLQ_BATCH", "CRYO_NATIVE", "CRYO_NATIVE_VERIFY", "CRYO_VM_WORKAROUND", "CRYO_EFFECT_PUBLISH_ALL", "CRYO_EFFECT_LAZY", "CRYO_GLES_RING_TAIL", "CRYO_R10_STREAM_RINGS", "CRYO_GLQ_FAST", "CRYO_WARM", "CRYO_GLES_LAZYCOPY", "CRYO_GLES_LAYERS", "CRYO_GLES_LAYERCHECK", "CRYO_GLES_LAYERSTAT", "CRYO_GLES_CBTRIM", "CRYO_SCALE_CAP",
                                                "CRYO_RENDER_SCALE", "CRYO_UI_FULL", "CRYO_FOV", "CRYO_WEAPON_SIZE", "CRYO_VM_TUNE", "CRYO_MENU_TEXT", "CRYO_COOK_CACHE", "CRYO_POTATO", "CRYO_ASPECT_FIX", "CRYO_MENU_BG", "CRYO_GAUGE_POS", "CRYO_PLAYLOG", "CRYO_PLAYLOG_HITCH_MS", "CRYO_PLAYLOG_TEST_STALL_MS", "CRYO_IO_TRACE", "CRYO_BANK_WARM", "BIOSHOCK_THREAD_SNAPSHOT", "BIOSHOCK_SPIN_HINT",
                                                "CRYO_SOUND_PRELOAD", "CRYO_SOUND_LOG_MS", "CRYO_BANK_MAP", "CRYO_GLES_ETC_ASYNC", "CRYO_GLES_LAZY_COMPILE", "CRYO_GLES_PASSTIME", "CRYO_GLES_RING_MB", "CRYO_GLES_KEEP_BC", "CRYO_LOW_MEMORY", "CRYO_GLES_UBO_MAX",
                                                "BIOSHOCK_MACHINE_STATS", "BIOSHOCK_WAIT_RELEASE_FIRST", "VOID_GUEST_PIN_FALLBACK",
-                                               "CRYO_LOADSTAT", "CRYO_HEAP_STATS", "CRYO_HEAP_TRIM", "CRYO_TEXPACK_RELEASE", "CRYO_LOG_ASYNC", "CRYO_WRITE_RELEASE", "CRYO_LOAD_PRESENT_MS", "CRYO_ASSET_CACHE", "CRYO_PREFETCH", "CRYO_SAVE_LOAD_ONCE", "CRYO_LOADSTAT_CPU", "CRYO_LOADSTAT_SITES", "CRYO_LOADW_LOAN_WAKE",
+                                               "CRYO_LOADSTAT", "CRYO_HEAP_STATS", "CRYO_HEAP_TRIM", "CRYO_TEXPACK_RELEASE", "CRYO_LOG_ASYNC", "CRYO_ERRORS_ASYNC", "CRYO_WRITE_RELEASE", "CRYO_SAVE_GATHER", "CRYO_SAVE_TEST_SLOW", "CRYO_SAVE_TEST_FAIL", "CRYO_OPEN_FAST", "CRYO_LOAD_PRESENT_MS", "CRYO_ASSET_CACHE", "CRYO_PREFETCH", "CRYO_SAVE_LOAD_ONCE", "CRYO_LOADSTAT_CPU", "CRYO_LOADSTAT_SITES", "CRYO_LOADW_LOAN_WAKE",
                                                "BIOSHOCK_ENGINE_SINGLE_CORE",
                                                "BIOSHOCK_API_STATS", "BIOSHOCK_SHADERLIB10", "BIOSHOCK_R10_SHADERS", "BIOSHOCK_R10_SHADER_TRACE", "BIOSHOCK_R10_TRACE", "BIOSHOCK_R10_DEBUG", "BIOSHOCK_R10_OCCLUSION_WAIT", "CRYO_TEST_OCCLUSION_FAKE",
                                                "BIOSHOCK_DUMP_PROPERTIES", "BIOSHOCK_DSOUND_STALL", "BIOSHOCK_HOLD_SAMPLER",
@@ -694,8 +694,13 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
             const char *potato = getenv("PORT_OPTION_POTATO");
             if (potato && setenv("CRYO_POTATO", potato, 1)) return errno;
         }
-        /* 0x446574 allocates width*height*3, while the save-thumbnail writer
-         * emits 512*512*3 bytes. Keep its minimum for every requested scale. */
+        /* The normal build fixes the RGB allocation at 0x446574. Preserve the
+         * old area floor when compiling against an unmodified guest. */
+#ifdef CRYO_THUMBNAIL_ALLOC_FIXED
+        const int min_side = 288, min_area = 0;
+#else
+        const int min_side = 360, min_area = 512 * 512;
+#endif
         const char *scale_text = getenv("CRYO_RENDER_SCALE");
         if (!scale_text) scale_text = getenv("PORT_OPTION_RENDER_SCALE");
         double scale = 0.5;
@@ -719,8 +724,8 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
             scale = cap;
         }
         int full_width = surface_width & ~1, full_height = surface_height & ~1;
-        if (full_width < 360 || full_height < 360 || (int64_t)full_width * full_height < 512 * 512) {
-            void_log("[cryo] refusing surface %dx%d: it cannot satisfy the save-thumbnail minimum even at 100%%",
+        if (full_width < min_side || full_height < min_side || (int64_t)full_width * full_height < min_area) {
+            void_log("[cryo] refusing surface %dx%d: it cannot satisfy the minimum size even at 100%%",
                 surface_width, surface_height);
             return ERANGE;
         }
@@ -728,7 +733,7 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
         for (;;) {
             int w = (int)(surface_width * scale + 0.5) & ~1;
             int h = (int)(surface_height * scale + 0.5) & ~1;
-            if (w >= 360 && h >= 360 && (int64_t)w * h >= 512 * 512) break;
+            if (w >= min_side && h >= min_side && (int64_t)w * h >= min_area) break;
             if (scale >= 1.0) break;
             scale += 0.001;
             if (scale > 1.0) scale = 1.0;
@@ -736,7 +741,7 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
         render_width = (int)(surface_width * scale + 0.5) & ~1;
         render_height = (int)(surface_height * scale + 0.5) & ~1;
         if (scale != requested_scale)
-            void_log("[cryo] render scale %.3f raised to %.3f (thumbnail minimum 262144 pixels, dimensions >=360)", requested_scale, scale);
+            void_log("[cryo] render scale %.3f raised to %.3f (minimum side %d, area %d)", requested_scale, scale, min_side, min_area);
         snprintf(render_size, sizeof render_size, "%d", render_width);
         if (setenv("UT3_RENDER_WIDTH", render_size, 1)) return errno;
         snprintf(render_size, sizeof render_size, "%d", render_height);
@@ -772,7 +777,7 @@ JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeStart(JNIEnv 
     if (game_size < 0 || game_size >= (int)sizeof game_dir) return EOVERFLOW;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 64u << 20);
+    pthread_attr_setstacksize(&attr, (sizeof(void *) == 4 ? 32u : 64u) << 20);
     pthread_t thread;
     int error = pthread_create(&thread, &attr, run_game, NULL);
     pthread_attr_destroy(&attr);

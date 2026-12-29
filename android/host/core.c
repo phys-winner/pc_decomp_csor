@@ -63,7 +63,11 @@ VOID_HIDDEN int void_fpu_cmp = 1;
 #endif
 VOID_HIDDEN uint16_t g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
 VOID_HIDDEN uint32_t g_gs_base, g_es_base;
+#ifdef __arm__
+VOID_HIDDEN ptrdiff_t g_mem_base;
+#else
 VOID_HIDDEN ptrdiff_t g_mem_base = (ptrdiff_t)VOID_GUEST_BASE;
+#endif
 VOID_HIDDEN uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 VOID_HIDDEN uint32_t g_icall_trace_idx, g_icall_count;
 #ifndef RECOMP_X87_WINDOW
@@ -1458,7 +1462,12 @@ static void log_code_address(const char *what, uintptr_t pc)
 
 static void log_host_backtrace(const void *context)
 {
-#if defined(__aarch64__)
+#if defined(__arm__)
+    const ucontext_t *uc = (const ucontext_t *)context;
+    if (!uc) return;
+    log_code_address("pc", uc->uc_mcontext.arm_pc);
+    log_code_address("lr", uc->uc_mcontext.arm_lr);
+#elif defined(__aarch64__)
     const ucontext_t *uc = (const ucontext_t *)context;
     if (!uc) return;
     uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp, fp = (uintptr_t)uc->uc_mcontext.regs[29];

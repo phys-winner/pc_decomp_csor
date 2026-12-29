@@ -28,7 +28,7 @@ final class TouchInput {
     /** Speed smoothing time constant; touch samples arrive every 4-8 ms. */
     static final float ACCEL_SMOOTH_MS = 30;
     interface Sink {
-        void submit(float moveX, float moveY, float lookX, float lookY, int held);
+        void submit(float moveX, float moveY, float lookX, float lookY, int held, boolean gyro);
         /** Neutral auxiliary stick for BioShock; weapon selection uses the original UI. */
         boolean stick(float x, float y);
         void reset();
@@ -146,10 +146,12 @@ final class TouchInput {
         return accelerationGain(speed[slot]);
     }
 
+    /** Calibrated gyroscope deltas bypass the finger's aim assist. Keep held actions and movement. */
     void relativeLook(float dx, float dy) {
         if (!valid(dx, dy)) return;
-        float multiplier = (held() & ALT) != 0 ? altGain : 1;
-        send(dx * multiplier, dy * multiplier * (invertY ? -1 : 1));
+        int mask = held();
+        float multiplier = (mask & ALT) != 0 ? altGain : 1;
+        sink.submit(moveX, moveY, dx * multiplier, dy * multiplier * (invertY ? -1 : 1), mask, true);
     }
 
     void up(int id, float px, float py) { up(id, px, py, -1); }
@@ -191,7 +193,7 @@ final class TouchInput {
     void pulse(int action) {
         int base = held();
         if ((base & action) != 0) return;
-        sink.submit(moveX, moveY, 0, 0, base | action);
+        sink.submit(moveX, moveY, 0, 0, base | action, false);
         send(0, 0);
     }
 
@@ -199,7 +201,7 @@ final class TouchInput {
         int base = held();
         if ((base & action) != 0) return;
         pendingPulses |= action;
-        sink.submit(moveX, moveY, 0, 0, held());
+        send(0, 0);
         final int pulseGeneration = generation;
         releaseHandler.postDelayed(new Runnable() {
             @Override public void run() {
@@ -236,7 +238,7 @@ final class TouchInput {
         for (int id : ids) if (id >= 0) return true;
         return false;
     }
-    private void send(float dx, float dy) { sink.submit(moveX, moveY, dx, dy, held()); }
+    private void send(float dx, float dy) { sink.submit(moveX, moveY, dx, dy, held(), false); }
     private static boolean valid(float x, float y) {
         return !Float.isNaN(x) && !Float.isNaN(y) && !Float.isInfinite(x) && !Float.isInfinite(y);
     }

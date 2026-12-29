@@ -83,8 +83,10 @@ void cryo_light_faces(void)
             const uint8_t *face = faces + FACE * number;
             flags = *(const uint32_t *)(face + 0x24);
             if ((flags & look) != need || never) continue;
-            const float *sphere = spheres + 4 * number;
-            float32x4_t way = vsubq_f32(position, vaddq_f32(load_xyz(sphere), offset));
+            /* A sphere occupies four floats. Use one load for both the
+             * centre and the radius. The dot products use only xyz. */
+            float32x4_t sphere = vld1q_f32(spheres + 4 * number);
+            float32x4_t way = vsubq_f32(position, vaddq_f32(sphere, offset));
             float length = dot_xyz(way, way);
             if (length <= 3.4028234663852886e38f) length = sqrtf(length);
             else {
@@ -93,8 +95,9 @@ void cryo_light_faces(void)
                 RECOMP_CALL(sub_0060E030);
                 length = (float)fp_pop();
             }
-            if (sphere[3] + radius < length) continue;
-            if (!(flags & 0x1000) && (flags & 0x700 ? FLOAT(0x681714) : 0.0f) > dot_xyz(vdivq_f32(way, vdupq_n_f32(length)), load_xyz((const float *)(face + 0x18)))) continue;
+            if (vgetq_lane_f32(sphere, 3) + radius < length) continue;
+            /* The flags follow the normal within the same face record. */
+            if (!(flags & 0x1000) && (flags & 0x700 ? FLOAT(0x681714) : 0.0f) > dot_xyz(vdivq_f32(way, vdupq_n_f32(length)), vld1q_f32((const float *)(face + 0x18)))) continue;
             if (first || second) {
                 struct quad q;
                 load_quad(&q, vertices, face, offset);

@@ -65,7 +65,7 @@ typedef struct cryo_var {
     uint32_t samp_desc[13];                    /* D3D10_SAMPLER_DESC from the FX10 sampler_state */
     uint32_t name_guest;
 } cryo_var;
-_Static_assert(offsetof(cryo_var, vector) == 64 && offsetof(cryo_var, slice) == 128, "cryo_var hot lines");
+_Static_assert(offsetof(cryo_var, vector) <= 64 && offsetof(cryo_var, slice) <= 128, "cryo_var hot lines");
 _Static_assert(CRYO_VAR_MAX <= 256, "cryo_var.index");
 static cryo_var *new_var(void)
 {
@@ -140,22 +140,25 @@ static void mark_cb(cryo_effect *e, unsigned stage, unsigned slot)
 
 /* Read once per process, like the other renderer environment controls. Android
  * properties support headless A/B without changing the launcher's environment. */
-static int publish_all(void)
+static int publish_all_enabled = -1;
+static __attribute__((noinline)) int read_publish_all(void)
 {
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *env = getenv("CRYO_EFFECT_PUBLISH_ALL");
-        enabled = env && !strcmp(env, "1");
+    const char *env = getenv("CRYO_EFFECT_PUBLISH_ALL");
+    int enabled = env && !strcmp(env, "1");
 #ifdef __ANDROID__
-        char prop[PROP_VALUE_MAX];
-        if (__system_property_get("debug.cryo.effect_publish_all", prop) > 0 && !strcmp(prop, "1")) enabled = 1;
+    char prop[PROP_VALUE_MAX];
+    if (__system_property_get("debug.cryo.effect_publish_all", prop) > 0 && !strcmp(prop, "1")) enabled = 1;
 #endif
-    }
-    return enabled;
+    return publish_all_enabled = enabled;
+}
+
+static inline int publish_all(void)
+{
+    return publish_all_enabled >= 0 ? publish_all_enabled : read_publish_all();
 }
 
 static void effect_publish(cryo_effect *e, r10_device *d);
-static void effect_request(cryo_effect *e, r10_device *d);
+static inline __attribute__((always_inline)) void effect_request(cryo_effect *e, r10_device *d);
 static uint32_t matrix_for_cb(const cryo_var *v, const void *src, uint32_t n, float *out, uint32_t cap);
 
 static cryo_effect *fallback_effect;
@@ -844,21 +847,33 @@ static int cb_shadow_current(cryo_effect *e, unsigned stage, unsigned slot)
     return r && r->version == e->cb_uploaded_version[stage][slot];
 }
 
-static inline int same_bytes(const uint8_t *a, const uint8_t *b, uint32_t n)
+/* Keep common unaligned guest values in registers through the bytewise
+ * comparison and store. Signed zero and NaN payloads must be preserved. */
+static inline int copy_numeric(uint8_t *dst, const void *src, uint32_t n, int compare)
 {
-    if (n == 16) return !__builtin_memcmp(a, b, 16);
-    if (n == 4) return !__builtin_memcmp(a, b, 4);
-    return !memcmp(a, b, n);
+    if (n == 16) {
+        if (compare && !memcmp(dst, src, 16)) return 0;
+        memcpy(dst, src, 16);
+    } else if (n == 4) {
+        if (compare && !memcmp(dst, src, 4)) return 0;
+        memcpy(dst, src, 4);
+    } else if (n == 64) {
+        if (compare && !memcmp(dst, src, 64)) return 0;
+        memcpy(dst, src, 64);
+    } else {
+        if (compare && !memcmp(dst, src, n)) return 0;
+        memcpy(dst, src, n);
+    }
+    return 1;
 }
 
 /* A setter's bytes go into the effect's copy of the buffer. */
-static void store_numeric(cryo_effect *e, const cryo_var *o, uint32_t at, const void *src, uint32_t n)
+static inline __attribute__((always_inline)) void store_numeric(cryo_effect *e, const cryo_var *o, uint32_t at, const void *src, uint32_t n)
 {
     unsigned stage = o->stage, slot = o->bind;
     uint8_t *dst = e->cb_bytes[stage][slot] + at;
     int current = cb_shadow_current(e, stage, slot);
-    if (!publish_all() && current && same_bytes(dst, (const uint8_t *)src, n)) return;
-    memcpy(dst, src, n);
+    if (!copy_numeric(dst, src, n, !publish_all() && current)) return;
     if (r10_effect_lazy > 0 && current) {
         /* The device's buffer equals the copy outside the changed bytes: only those are uploaded. */
         if (!e->cb_dirty[stage][slot]) { e->cb_lo[stage][slot] = at; e->cb_hi[stage][slot] = at + n; }
@@ -1060,7 +1075,7 @@ void r10_effect_flush_slow(void)
     if (e && r10_dev) effect_publish_seeded(e, r10_dev);
 }
 
-static void effect_request(cryo_effect *e, r10_device *d)
+static inline __attribute__((always_inline)) void effect_request(cryo_effect *e, r10_device *d)
 {
     if (!(r10_effect_lazy & 1) || d->tracing || publish_all() || effect_is_screen(e)) {
         r10_effect_flush();
@@ -1679,9 +1694,8 @@ static uint32_t take_shader(r10_device *d, int type, uint32_t code, uint32_t siz
     return guest;
 }
 
-/* A geometry shader has no translation. It is still created and bound, so the
- * device skips the pass's draws instead of feeding the vertex output straight
- * to the pixel shader. */
+/* Keep the GS object bound even if the library lacks an expansion. A pass
+ * must never feed unexpanded point data directly to the pixel shader. */
 static void ensure_pass_shaders(cryo_pass *p, r10_device *d)
 {
     if (!p || !p->effect || !d || p->ready) return;
@@ -1739,6 +1753,7 @@ int r10_effect_bind_latest(r10_device *d)
     ensure_pass_shaders(p, d);
     if (!p->shader[CRYO_VS]) return 0;
     r10_bind_program(d, p->shader[CRYO_VS], p->shader[CRYO_PS]);
+    r10_bind_geometry_shader(d, p->shader[CRYO_GS]);
     return d->st.vs.shader && d->st.vs.shader->lib ? 1 : 0;
 }
 COM_METHOD(pass, ComputeStateBlockMask, 2) { (void)ARG(1); return E_FAIL_; }
@@ -2368,6 +2383,9 @@ static uint32_t effect_create(uint32_t data, uint32_t size, uint32_t device, uin
         cryo_pass *p = &e->pass[i];
         p->effect = e;
         if (p->code[CRYO_VS]) parse_rdef(e, (const uint8_t *)GPTR(p->code[CRYO_VS]), p->size[CRYO_VS], 1, p);
+        /* The five fluid effects use only t0 in VS and only cb0 in GS.
+         * Their fused vertex shader receives both through the VS slots. */
+        if (p->code[CRYO_GS]) parse_rdef(e, (const uint8_t *)GPTR(p->code[CRYO_GS]), p->size[CRYO_GS], 1, p);
         if (p->code[CRYO_PS]) parse_rdef(e, (const uint8_t *)GPTR(p->code[CRYO_PS]), p->size[CRYO_PS], 0, p);
     }
     if (fx10) fx_defaults(e, bytes, size, &L);

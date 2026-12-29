@@ -1,4 +1,5 @@
-"""Compare android/native/material_expr.c with the lifted sub_005B6C20 on random expressions (PC, WSL gcc)."""
+"""Compare android/native/material_expr.c with the lifted sub_005B6C20 on random expressions.
+CRYO_TEST_UNICORN=1 uses NDK clang and Unicorn on Windows, without the PC timing loop."""
 import os
 from pathlib import Path
 import subprocess
@@ -23,7 +24,8 @@ uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
 uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf, g_mxcsr, g_backedges, g_cur_func;
 uint64_t g_mm[8], g_fp_round_mask, g_fp_store_mask;
 uint16_t g_fpu_cw = 0x027F, g_fpu_sw, g_fpu_tw = 0x0FFF;
-unsigned g_fpu_top_bias;
+unsigned g_fpu_top_bias, g_fpu_fast_limit = 8;
+uint8_t g_fpu_c1, g_fpu_irregular;
 int g_fp_sp, g_fp_top, void_fpu_cmp;
 double g_st_win[256];
 int64_t g_st_i64_win[256];
@@ -148,6 +150,7 @@ int main(int argc, char **argv) {
         }
     }
     printf("material_expr: %lu expressions, %lu ops equal (%lu NaN payloads differ)\n", rounds, ops, nan);
+#ifndef CRYO_TEST_UNICORN
     /* speed: plain arithmetic, the shape of the shipped materials */
     MEM32(0x88633F4) = 1;
     for (int i = 0; i < 8; ++i) {
@@ -163,19 +166,33 @@ int main(int argc, char **argv) {
         clock_gettime(CLOCK_MONOTONIC, &b);
         printf("%s %.1f ns per op (PC)\n", pass ? "native" : "lifted", ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 16e6);
     }
+#endif
     return 0;
 }
 """
 
 
 def main():
+    unicorn = os.environ.get("CRYO_TEST_UNICORN") == "1"
     scratch = ROOT / "build" / "native_material_expr"
+    if unicorn:
+        scratch /= "unicorn"
     scratch.mkdir(parents=True, exist_ok=True)
-    header = (ROOT / "android/runtime/recomp_types.h").read_text(encoding="utf-8")
-    guard = '#if defined(_MSC_VER) || !defined(__aarch64__)\n#error "This header is the ARM64 runtime model; x86 builds use native/recomp_types.h"\n#endif'
-    if header.count(guard) != 1:
-        raise SystemExit("runtime platform guard changed")
-    (scratch / "recomp_types.h").write_text(header.replace(guard, "/* PC scalar backend test. */"), encoding="utf-8")
+    if unicorn:
+        sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("LOCALAPPDATA", "") + "/Android/Sdk")
+        clang = sdk / "ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
+        compiler = [str(clang), "--target=aarch64-linux-android29", "-static", "-DCRYO_TEST_UNICORN"]
+        runner = [sys.executable, str(ROOT / "tests/arm64_user.py")]
+        path = str
+    else:
+        header = (ROOT / "android/runtime/recomp_types.h").read_text(encoding="utf-8")
+        guard = '#if defined(_MSC_VER) || !defined(__aarch64__)\n#error "This header is the ARM64 runtime model; x86 builds use native/recomp_types.h"\n#endif'
+        if header.count(guard) != 1:
+            raise SystemExit("runtime platform guard changed")
+        (scratch / "recomp_types.h").write_text(header.replace(guard, "/* PC scalar backend test. */"), encoding="utf-8")
+        runner = ["wsl", "-d", "Ubuntu-22.04", "--cd", "/tmp", "--"] if os.name == "nt" else []
+        compiler = runner + ["gcc"]
+        path = linux_path
     generated = ROOT / "generated/cryostasis"
     body = extract((generated / "functions_0062.c").read_bytes(), "sub_005B6C20", rename=True)
     ftol = next(t for t in ((generated / f).read_bytes() for f in ("functions_0068.c", "functions_0067.c", "functions_0069.c")) if b"void sub_0060E4A0(void) {" in t)
@@ -185,15 +202,14 @@ def main():
     (scratch / "lifted.c").write_bytes(b"\n".join(parts) + b"\n")
     (scratch / "harness.c").write_text(HARNESS, encoding="utf-8")
     image = next(p for p in sorted((ROOT / "generated/input").glob("*")) if p.name.lower().startswith("cryostasis"))
-    prefix = ["wsl", "-d", "Ubuntu-22.04", "--cd", "/tmp", "--"] if os.name == "nt" else []
     output = scratch / "test"
-    subprocess.run(prefix + ["gcc", "-std=gnu11", "-O2", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
-                             "-DRECOMP_X87_WINDOW", "-DRECOMP_GENERATED_CODE", "-w", "-I" + linux_path(scratch),
-                             "-I" + linux_path(ROOT / "android/native"), "-I" + linux_path(ROOT / "android/runtime"),
-                             linux_path(scratch / "lifted.c"), linux_path(scratch / "harness.c"),
-                             linux_path(ROOT / "android/native/native_rt.c"), linux_path(ROOT / "android/native/material_expr.c"),
-                             "-lm", "-o", linux_path(output)], check=True)
-    subprocess.run(prefix + [linux_path(output), sys.argv[1] if len(sys.argv) > 1 else "300000", linux_path(image)], check=True)
+    subprocess.run(compiler + ["-std=gnu11", "-O2", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
+                               "-DRECOMP_X87_WINDOW", "-DRECOMP_GENERATED_CODE", "-w", "-I" + path(scratch),
+                               "-I" + path(ROOT / "android/native"), "-I" + path(ROOT / "android/runtime"),
+                               path(scratch / "lifted.c"), path(scratch / "harness.c"),
+                               path(ROOT / "android/native/native_rt.c"), path(ROOT / "android/native/material_expr.c"),
+                               "-lm", "-o", path(output)], check=True)
+    subprocess.run(runner + [path(output), sys.argv[1] if len(sys.argv) > 1 else "300000", path(image)], check=True)
 
 
 if __name__ == "__main__":

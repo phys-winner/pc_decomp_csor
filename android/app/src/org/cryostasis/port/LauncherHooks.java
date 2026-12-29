@@ -82,7 +82,7 @@ public final class LauncherHooks implements PortHooks {
         return landscape ? Math.min(size.x, size.y) : Math.max(size.x, size.y);
     }
 
-    private static long totalMemory(Context context) {
+    static long totalMemory(Context context) {
         android.app.ActivityManager manager = (android.app.ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         if (manager == null) return 0;
         android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();

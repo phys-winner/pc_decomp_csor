@@ -298,6 +298,44 @@ int main(int argc, char **argv) {
             if (i & 1) { BEGIN(1); sub_005C9370(); END(1); } else { BEGIN(0); sub_005C9370__lifted(); END(0); }
         }
     }
+    /* A block of copies and vector differences as in the shooting scripts.
+     * Exercise both the sign bit of MOV and the ordinary arithmetic path.
+     * Inputs stay separate from the outputs so the same procedure can run
+     * repeatedly, with a bit-for-bit check after every native call. */
+    for (int arithmetic = 0; arithmetic <= 1; ++arithmetic) {
+        uint32_t expected[24];
+        MEM32(0x877E168) = PROC - 716 * 77;
+        MEM32(PROC + 660) = 24; MEM32(PROC + 664) = MEM32(PROC + 712) = 0;
+        MEM32(PROC + 708) = OPS;
+        MEM32(0x8826D44) = STACK; MEM32(0x8826D48) = 16; MEM32(0x8826D4C) = 0;
+        for (int i = 0; i < 24; ++i) {
+            uint32_t op = OPS + 48 * i, at = EXPR + 16 * i, reg = 160 + i;
+            MEM32(op) = 144; MEM32(op + 4) = 1; MEM32(op + 0x14) = 192 + i; MEM32(op + 0x1C) = at;
+            MEM32(at) = (i % 4 == 3 ? 5 : 1) | 1 << 16;
+            MEM32(at + 4) = (i % 4 == 0 ? 0x1000u : (i % 4 == 1 ? 0xC000u : 0x4000u) | reg) | 0x10000000u;
+            if (arithmetic) {
+                uint32_t a = i & 4 ? 0x4000u | reg : 0x1000u;
+                uint32_t b = i & 8 ? 0x4000u | (reg ^ 1) : 0x1000u;
+                MEM32(at) = 0x10004u + i % 4;
+                MEM32(at + 4) = a | b << 16 | (i % 3 == 0 ? 0x8000u : i % 3 == 1 ? 0x80000000u : 0);
+            }
+            MEM32(at + 8) = MEM32(REGS + 4 * reg) = 0x3F800000u + (i << 17);
+            MEM32(at + 12) = 0x3F000000u;
+        }
+        for (int i = 0; i < 80; ++i) {
+            g_esp = SP; MEM32(SP) = 0xDEAD0000u; MEM32(SP + 4) = 77; MEM32(SP + 8) = 0;
+            memset((void *)ADDR(REGS + 192 * 4), 0xCD, sizeof expected);
+            if (i & 1) {
+                if (arithmetic) { BEGIN(5); sub_005C6860(); END(5); }
+                else { BEGIN(3); sub_005C6860(); END(3); }
+                if (memcmp(expected, (void *)ADDR(REGS + 192 * 4), sizeof expected)) return 1;
+            } else {
+                if (arithmetic) { BEGIN(4); sub_005C6860__lifted(); END(4); }
+                else { BEGIN(2); sub_005C6860__lifted(); END(2); }
+                memcpy(expected, (void *)ADDR(REGS + 192 * 4), sizeof expected);
+            }
+        }
+    }
     return 0;
 }
 """
@@ -307,4 +345,5 @@ PLAIN = ["sub_00404584", "sub_00403071", "sub_00404E8F", "sub_0040A8FD", "sub_00
 
 
 if __name__ == "__main__":
-    run("script_vm", HARNESS, LIFTED, ["script_stage.c", "script_run.c"], ["snow-shaped procedure"], cases=4000, seeds=8, cost_cases=2, plain=PLAIN)
+    run("script_vm", HARNESS, LIFTED, ["script_stage.c", "script_run.c"], ["snow-shaped procedure", "24 script assignments", "24 arithmetic ops"],
+        cases=4000, seeds=8, cost_cases=2, plain=PLAIN)

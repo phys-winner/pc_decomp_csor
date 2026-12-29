@@ -39,6 +39,7 @@ static int ly_not(unsigned why)
 
 static int ly_flag(void)
 {
+    if (caps.minor < 2) return 0;
     static int f = -1;
     if (f < 0) {
         const char *e = getenv("CRYO_GLES_LAYERS");

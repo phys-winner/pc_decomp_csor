@@ -203,12 +203,15 @@ static uint32_t mix_function(uint32_t state)
     return FMOD_READ_FROM_MIXER;
 }
 
+extern uint32_t void_audio_catch_up(unsigned completed); /* audio_native.c */
+
 /* cdecl: FMOD's thread pushes the state and pops it after the call. */
 static void producer_turn(void)
 {
     uint32_t state = ARG(0);
     if (void_audio_wait(20)) {
         uint32_t mix = mix_function(state);
+        unsigned completed = 0;
         for (uint32_t want = void_audio_want(); want;) {
             uint32_t at, frames = void_audio_region(&at, want);
             if (!frames) break;
@@ -232,6 +235,8 @@ static void producer_turn(void)
             ++renders;
             rendered_frames += frames;
             want -= frames;
+            /* A block crossing the FIFO's end takes two regions. */
+            if (!want) want = void_audio_catch_up(++completed);
         }
     }
     g_eax = 0;

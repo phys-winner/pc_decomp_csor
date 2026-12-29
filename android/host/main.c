@@ -1,4 +1,4 @@
-/* ARM64 command-line bring-up; the guest instructions are compiled ahead of time. */
+/* ARM command-line bring-up; the guest instructions are compiled ahead of time. */
 #define _GNU_SOURCE
 #include "host.h"
 #include "cryo_loadstat.h"
@@ -40,7 +40,7 @@ int ut3_game_main(const char *game, const char *data, const char *images, int se
     void_log("%s", userdata_status ? userdata_status : "[userdata] native command-line entry");
     const char *userdata_details = getenv("CRYO_USERDATA_DETAILS");
     if (userdata_details && *userdata_details) void_log("%s", userdata_details);
-    void_log("[cryostasis] ARM64 static host: game=%s data=%s images=%s", game, data, images);
+    void_log("[cryostasis] ARM%u static host: game=%s data=%s images=%s", (unsigned)(8 * sizeof(void *)), game, data, images);
     if (!void_guest_reserve()) return 65;
     void_threads_init();
     void_dispatch_init();

@@ -518,6 +518,7 @@ void r10_frame_presented(r10_device *d, const char *backend)
                     (double)rng_waits / frames, (double)rng_wait_us / 1000.0 / frames, (double)rng_swap_us / 1000.0 / frames,
                     (double)rng_switches / frames);
         }
+        r10_gles_ring_report(d->frame, start_ns ? frames : 0, rng_allocs, rng_alloc_b, rng_copy_b);
         start_ns = now;
         start_frame = d->frame;
         cpu_start_ns = cpu_ns;

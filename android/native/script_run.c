@@ -47,7 +47,7 @@ static uint8_t lifted_only_event[409] = {
 #undef R
 
 /* Ops that are the same in both. 0: not one of them. */
-static inline int common_op(uint32_t code, uint32_t op, uint32_t slot, uint32_t procedure, uint32_t mask)
+static inline __attribute__((always_inline)) int common_op(uint32_t code, uint32_t op, uint32_t slot, uint32_t procedure, uint32_t mask)
 {
     switch (code) {
     case 135: case 136: case 137: case 138: case 139: case 140: case 143: call_op(sub_00404692, op); return 1;

@@ -32,6 +32,14 @@ void void_perf_add(int kind, uint64_t ns, uint64_t bytes)
     atomic_fetch_add_explicit(&perf_bytes[kind], bytes, memory_order_relaxed);
 }
 
+/* Many calls that took no time worth a clock. */
+void void_perf_add_calls(int kind, uint64_t calls, uint64_t bytes)
+{
+    if (kind < 0 || kind >= VOID_PERF_COUNT) return;
+    atomic_fetch_add_explicit(&perf_calls[kind], calls, memory_order_relaxed);
+    atomic_fetch_add_explicit(&perf_bytes[kind], bytes, memory_order_relaxed);
+}
+
 /* Called after every Present on the render thread. */
 void void_perf_frame_end(uint32_t frame)
 {

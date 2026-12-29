@@ -47,10 +47,11 @@ static inline void cryo_ls_readfile(void) {
     if (__atomic_load_n(&cryo_ls_enabled, __ATOMIC_RELAXED))
         __atomic_fetch_add(&cryo_ls_counters[CLS_READFILE].calls, 1, __ATOMIC_RELAXED);
 }
-/* A read answered from memory: counted, not timed. */
-static inline void cryo_ls_read_hit(uint64_t bytes) {
+/* ReadFile calls answered from memory: counted, not timed. */
+static inline void cryo_ls_read_hits(uint64_t calls, uint64_t bytes) {
     if (!__atomic_load_n(&cryo_ls_enabled, __ATOMIC_RELAXED)) return;
-    __atomic_fetch_add(&cryo_ls_counters[CLS_READ].calls, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cryo_ls_counters[CLS_READFILE].calls, calls, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cryo_ls_counters[CLS_READ].calls, calls, __ATOMIC_RELAXED);
     __atomic_fetch_add(&cryo_ls_counters[CLS_READ].bytes, bytes, __ATOMIC_RELAXED);
 }
 #ifndef CRYO_LS_CLOCK

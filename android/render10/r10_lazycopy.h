@@ -22,6 +22,7 @@ static void gles_clear_rtv_now(r10_device *d, r10_view *v, const float color[4])
 
 static int lc_flags(void)
 {
+    if (caps.minor < 2) return 0;
     static int f = -1;
     if (f < 0) {
         const char *e = getenv("CRYO_GLES_LAZYCOPY");
@@ -267,9 +268,9 @@ static void lc_bound(r10_device *d)
                 continue;
             }
             glDisable(GL_SCISSOR_TEST);
-            glColorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            gles_color_mask(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glClearBufferfv(GL_COLOR, (GLint)i, lc.wait[k].colour);
-            glColorMaski(i, mask & 1, mask >> 1 & 1, mask >> 2 & 1, mask >> 3 & 1);
+            gles_color_mask(i, mask & 1, mask >> 1 & 1, mask >> 2 & 1, mask >> 3 & 1);
             if (scissor) glEnable(GL_SCISSOR_TEST);
             lc_remove(k); ++lc.inside;
         }

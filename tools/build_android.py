@@ -1,4 +1,4 @@
-"""Compile the Cryostasis ARM64 host and the lifted game into libcryostasis.so.
+"""Compile the Cryostasis Android host and the lifted game into libcryostasis.so.
 
 The present-pass SPIR-V header is the one already generated for the identical
 shader sources. Game effect libraries are a separate build (not this script).
@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from pathlib import Path
 
 import linked_modules
+from android_abi import ABIS, ARM32, ARM64, subdir, target
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("ANDROID_SDK_ROOT", Path.home() / "AppData/Local/Android/Sdk"))
@@ -34,7 +35,7 @@ SKIP_HOST = {
 # Tablet Vulkan/1080 pooled medians: V0 51.56 ms, V1 46.65 ms, V2 48.95 ms.
 # 2026-12-04: target is now Redmi Note 8 Pro (MT6785, Cortex-A76/A55, ARMv8.2): the
 # a715 profiles (ARMv9) SIGILL there. V3 = A76 tuning, safe on A55 (same ISA).
-DEFAULT_GEN_OPT = "V3"
+DEFAULT_GEN_OPT = "V0"
 GEN_OPT_FLAGS = {
     "V0": ["-O2"],
     "V1": ["-O2", "-mcpu=cortex-a715+nomemtag"],
@@ -254,10 +255,25 @@ def big_unit_key(clang, flags, source, depfile, compiler):
     return digest.hexdigest()
 
 
+def thumbnail_allocation(source):
+    """Reserve enough RGB bytes for the 512x512 save image on small backbuffers."""
+    # sub_00402B2B computes the allocation from *source* pixels. Its output
+    # loop independently writes every destination pixel. ECX is overwritten
+    # immediately after the push. Keep the larger size for full screenshots.
+    site = b"ecx = eax + eax * 2; /* 0x0044656B:"
+    if source.count(site) != 1:
+        raise ValueError("unexpected save thumbnail allocator at 0x0044656B")
+    start = source.index(site)
+    if not re.search(rb"0x0044656E: push ecx.*?0x00446574: call 0x402626", source[start:start+512], re.S):
+        raise ValueError("unexpected save thumbnail allocation call at 0x00446574")
+    return source.replace(site, b"ecx = (eax < 512u * 512u ? 512u * 512u : eax) * 3u; /* 0x0044656B:")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
-    parser.add_argument("--output", type=Path, default=ROOT / "build/android/libcryostasis.so")
+    parser.add_argument("--abi", choices=ABIS, default=ARM64)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--host-only", action="store_true", help="Compile the host and renderer, skip lifted code and linking")
     parser.add_argument("--x87-locals", action=argparse.BooleanOptionalAction,
                         default=os.environ.get("CRYO_X87_LOCALS", "1") != "0",
@@ -301,6 +317,11 @@ def main():
                         help="Comma list of generated modules compiled as ThinLTO bitcode (-flto=thin); "
                              "the link then runs the ThinLTO backend (gen36 experiment, default off)")
     args = parser.parse_args()
+    arm32 = args.abi == ARM32
+    if not args.output:
+        args.output = subdir(ROOT / "build/android", args.abi) / "libcryostasis.so"
+    if arm32 and (args.native_overrides or args.host_tune or args.state_locals):
+        parser.error("native overrides, host tuning and state locals require arm64-v8a")
     lto_modules = {item.strip() for item in args.lto_modules.split(",") if item.strip()}
     if args.split_cold and not (args.pgo_use and lto_modules):
         parser.error("--split-cold needs --pgo-use and --lto-modules")
@@ -334,6 +355,8 @@ def main():
     if args.host_only and (args.compile_only or args.x87_only):
         parser.error("--host-only cannot be combined with --compile-only/--x87-only")
     gen_opt = os.environ.get("CRYO_GEN_OPT", DEFAULT_GEN_OPT).upper()
+    if arm32 and gen_opt != "V0":
+        parser.error("only V0 is supported on armeabi-v7a")
     if gen_opt not in GEN_OPT_FLAGS:
         parser.error("CRYO_GEN_OPT must be V0, V1, V2 or V3")
     # ANDROID_NDK_HOME on this machine is NDK 16, whose clang has no modern sysroot.
@@ -400,7 +423,8 @@ def main():
         print(f"call protocol: {len(protocol_map)} TUs", flush=True)
     compiler = subprocess.check_output([str(clang), "--version"], text=True)
     generated = ROOT / "generated"
-    common = ["--target=aarch64-linux-android29", "-O2", "-fno-strict-aliasing", "-fwrapv",
+    common = [target(args.abi), "-O2", "-fno-strict-aliasing", "-fwrapv",
+              *(["-mfpu=neon", "-mthumb", "-D_FILE_OFFSET_BITS=64"] if arm32 else []),
               "-fvisibility=hidden", "-fPIC", "-ffp-contract=off", "-fno-math-errno", "-g0",
               "-DRECOMP_X87_WINDOW", "-DRECOMP_CALL_DIAG", "-DUT3_ANDROID_APP",
               *(GUEST_CPU if args.guest_cpu else []),
@@ -416,6 +440,10 @@ def main():
         host_flags.append("-DCRYO_PGO_GEN")
     tune = lambda module: ([*GEN_OPT_FLAGS["V3"][1:], *(["-flto=thin"] if module in lto_modules else [])] if args.host_tune else [])
     tasks = []
+    thumb_units = [s for s in lifted if s.parent.name == "cryostasis" and s.name.startswith("functions_")
+                   and b"0x0044656B:" in s.read_bytes()]
+    if lifted and not args.compile_only and len(thumb_units) != 1:
+        parser.error("could not uniquely identify the save thumbnail allocator")
     for source in lifted:
         flags = common + ["-w", "-DRECOMP_GENERATED_CODE"] if source.name == "dispatch.c" else list(generated_flags)
         if source.name == "dispatch.c" or source.name.startswith("functions_"):
@@ -460,6 +488,8 @@ def main():
         if source.name in SKIP_HOST:
             continue
         flags = list(host_flags)
+        if source.name == "android_main.c" and thumb_units:
+            flags.append("-DCRYO_THUMBNAIL_ALLOC_FIXED")
         if source.name == "cryo_cook_guest.c":
             # Invalidate derived cooked data whenever its lifted image, math model,
             # stream implementation, host helpers or compiler options change.
@@ -560,6 +590,27 @@ def main():
             compile_source = loadw_sites.build_copy(ROOT, source, compile_source,
                 out.parent / "loadwsrc" / source.parent.name / source.name)
             flags = flags + ["-I" + str(source.parent)]
+        if source in thumb_units:
+            patched = thumbnail_allocation(compile_source.read_bytes())
+            compile_source = out.parent / "thumbnail" / source.relative_to(generated)
+            compile_source.parent.mkdir(parents=True, exist_ok=True)
+            if not compile_source.is_file() or compile_source.read_bytes() != patched:
+                compile_source.write_bytes(patched)
+            flags = flags + ["-I" + str(source.parent)]
+        if arm32 and source.is_relative_to(generated) and source.name.startswith("functions_"):
+            # x87 loads/stores bypass MEMF and MEMD. Packed level records
+            # include floats at byte offsets such as +2. Tell Clang so it
+            # never emits a misaligned VFP access (SIGBUS in sub_00409CF5).
+            original = compile_source.read_bytes()
+            aligned = original.replace(b"(float*)ADDR", b"(guest_f32*)ADDR").replace(
+                b"(double*)ADDR", b"(guest_f64*)ADDR")
+            if aligned != original:
+                compile_source = out.parent / "armv7src" / source.relative_to(generated)
+                compile_source.parent.mkdir(parents=True, exist_ok=True)
+                if not compile_source.is_file() or compile_source.read_bytes() != aligned:
+                    compile_source.write_bytes(aligned)
+                if source not in x87_map:
+                    flags = flags + ["-I" + str(source.parent)]
         content = compile_source.read_bytes() + json.dumps(flags).encode()
         # A depfile cannot name a header that __has_include did not find: its appearance must recompile the unit.
         for name in re.findall(rb'__has_include\("([^"]+)"\)', content):
@@ -651,10 +702,10 @@ def main():
         layout += ["-Wl,-mllvm,-enable-split-machine-functions"]
     response = out.parent / "link.rsp"
     response.write_text("\n".join('"' + path.as_posix() + '"' for path in sorted(objects)), encoding="utf-8")
-    subprocess.run([str(clang), "--target=aarch64-linux-android29", "-shared", "-Wl,-z,defs",
+    subprocess.run([str(clang), target(args.abi), "-shared", "-Wl,-z,defs",
                     "-Wl,-z,max-page-size=16384", "-Wl,--build-id=sha1",
                     *(["-fprofile-generate"] if args.pgo_gen else []),
-                    *(["-flto=thin", "-O2", "-mcpu=cortex-a76", "-Wl,--thinlto-jobs=" + str(max(args.jobs, 8)),
+                    *(["-flto=thin", "-O2", *GEN_OPT_FLAGS[gen_opt][1:], "-Wl,--thinlto-jobs=" + str(max(args.jobs, 8)),
                        "-Wl,--thinlto-cache-dir=" + (out.parent / ("thinlto-cache-split" if args.split_cold else "thinlto-cache")).as_posix()]
                       if lto_modules else []),
                     *layout,

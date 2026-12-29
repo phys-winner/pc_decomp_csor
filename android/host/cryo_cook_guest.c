@@ -138,7 +138,11 @@ static int make_key(unsigned kind, uint32_t desc, unsigned char key[32], uint64_
     cryo_sha256 s;
     cryo_sha_init(&s);
     static const char identity[] =
+#ifdef __arm__
+        "cryo-cook-schema-1/x86-PhysX-2.7.3/armv7-le/"
+#else
         "cryo-cook-schema-1/x86-PhysX-2.7.3/aarch64-le/"
+#endif
         "885ea55efbbbe1cb5c09e9b8f427ac9edc6dcaa1bc3a76889e9a1abccbb47c15/" CRYO_COOK_BUILD_ID;
     if (!strcmp(CRYO_COOK_BUILD_ID, "unversioned"))
         return 0;

@@ -44,10 +44,13 @@ typedef unsigned GLuint, GLenum; typedef int GLint; typedef long GLsizeiptr; typ
 #define glDeleteSync(a) ((void)0)
 #define glq_batch_pause() 0u
 #define glq_batch_resume(a) ((void)(a))
+#define glq_write_ring(...) abort()
+#define limited_ram() 0
+#define low_memory() 0
 #define void_machine_lend_begin() ((void)0)
 #define void_machine_lend_end() ((void)0)
 static uint8_t *ring_memory;
-static struct { int buffer_storage; void (*BufferStorage)(unsigned, long, void *, unsigned); } caps;
+static struct { int buffer_storage, max_ubo, minor; void (*BufferStorage)(unsigned, long, void *, unsigned); } caps;
 static void storage(unsigned a, long size, void *p, unsigned f) { }
 static void *glMapBufferRange(unsigned a, long at, long size, unsigned f) { return ring_memory; }
 typedef struct { GLuint id; uint8_t *copy; uint64_t slice_version; uint32_t slice_offset, slice_lo, slice_hi, slice_generation; int slice_tight; } gl_res;

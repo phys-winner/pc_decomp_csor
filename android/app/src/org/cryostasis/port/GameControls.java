@@ -238,8 +238,8 @@ final class GameControls extends View implements SensorEventListener {
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         for(int i=0;i<utility.length;++i)utility[i]=-1;
         input=new TouchInput(new TouchInput.Sink() {
-            @Override public void submit(float x,float y,float dx,float dy,int held) {
-                if(!GameActivity.nativeTouch(x,y,dx,dy,held,cursorContext)) { aimDropped("refused");keepCrouch();aimLatch.cancel();input.cancel();syncContext();invalidate(); }
+            @Override public void submit(float x,float y,float dx,float dy,int held,boolean gyro) {
+                if(!GameActivity.submitTouch(x,y,dx,dy,held,cursorContext,gyro)) { aimDropped("refused");keepCrouch();aimLatch.cancel();input.cancel();syncContext();invalidate(); }
                 updateGyro();
             }
             @Override public boolean stick(float x,float y) { return GameActivity.nativeTouchStick(x,y,cursorContext); }
@@ -482,7 +482,7 @@ final class GameControls extends View implements SensorEventListener {
         }
         if(shown)imeWasVisible=true;
         else if(imeWasVisible)hideKeyboard();
-        if(insets.getDisplayCutout()!=null) {
+        if(android.os.Build.VERSION.SDK_INT>=28 && insets.getDisplayCutout()!=null) {
             safe.left=Math.max(safe.left,insets.getDisplayCutout().getSafeInsetLeft());
             safe.top=Math.max(safe.top,insets.getDisplayCutout().getSafeInsetTop());
             safe.right=Math.max(safe.right,insets.getDisplayCutout().getSafeInsetRight());
@@ -1538,7 +1538,7 @@ final class GameControls extends View implements SensorEventListener {
     /** A short vibration for each weapon a swipe passes. */
     private void weaponTick() {
         try {
-            if(vibrator!=null&&vibrator.hasVibrator()) {
+            if(android.os.Build.VERSION.SDK_INT>=29 && vibrator!=null && vibrator.hasVibrator()) {
                 vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));return;
             }
         } catch(RuntimeException ignored) { }

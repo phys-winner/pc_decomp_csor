@@ -3,10 +3,13 @@
   "app": {
     "performanceHud": true,
     "label": "Cryostasis",
-    "title": "Cryostasis",
+    "title": {
+      "en": "Cryostasis",
+      "ru": "Анабиоз: Сон разума"
+    },
     "subtitle": {
-      "en": "Android ARM64 port",
-      "ru": "Порт для Android ARM64"
+      "en": "Android port",
+      "ru": "Порт для Android"
     },
     "logTag": "Cryostasis",
     "storage": "Cryostasis",
@@ -64,7 +67,10 @@
   "distributions": [
     {
       "id": "cryostasis",
-      "title": "Cryostasis",
+      "title": {
+        "en": "Cryostasis",
+        "ru": "Анабиоз: Сон разума"
+      },
       "version": "1.02 PhysX",
       "activity": "org.cryostasis.port.GameActivity",
       "renderers": [
@@ -191,12 +197,12 @@
       {
         "id": "gles",
         "kind": "gles",
-        "gles": "3.2",
+        "gles": "3.0",
         "textureCache": "read",
         "title": "OpenGL ES",
         "description": {
-          "en": "The game's Direct3D 10 renderer drawn natively with OpenGL ES 3.2.",
-          "ru": "Рендерер Direct3D 10 игры, нативно через OpenGL ES 3.2."
+          "en": "The game's native Direct3D 10 renderer uses OpenGL ES 3.0 or later.",
+          "ru": "Встроенный рендерер Direct3D 10 использует OpenGL ES 3.0 или новее."
         }
       }
     ]

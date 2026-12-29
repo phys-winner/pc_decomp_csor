@@ -30,6 +30,11 @@ public final class RenderScaleMigrationTest {
         // Old scales without a saved resolution used Auto's default cap.
         check(null, "0.75", 1080, 0.5);
         check(null, "0.5", 1600, 0.4);
+        if (RenderScaleMigration.defaultUiFull(0) != 1 ||
+            RenderScaleMigration.defaultUiFull(1024L << 20) != 0 ||
+            RenderScaleMigration.defaultUiFull(1536L << 20) != 0 ||
+            RenderScaleMigration.defaultUiFull(1537L << 20) != 1)
+            throw new AssertionError("full-resolution UI memory threshold");
         if (!RenderScaleMigration.weakPhone(2756L << 20) || RenderScaleMigration.weakPhone(3700L << 20) ||
             RenderScaleMigration.weakPhone(0)) throw new AssertionError("weak phone limit");
         System.out.println("RenderScaleMigrationTest passed");

@@ -35,8 +35,8 @@ static inline void pushf(float v) { g_esp -= 4; storef(g_esp, v); }
 static inline void call(void (*f)(void)) { push(RECOMP_RETADDR); f(); }
 static inline void call_op(void (*f)(void), uint32_t op) { push(op); call(f); g_esp += 4; }
 
-/* The expression of an op; the parser may move the op index, which lives at `slot`. */
-static inline void value(uint32_t op, uint32_t slot, uint32_t to)
+/* The parser may move the op index, which lives at `slot`. */
+static __attribute__((noinline)) void evaluate_value(uint32_t op, uint32_t slot, uint32_t to)
 {
     if (__builtin_expect(MEM32(op + COUNT) == 0, 0)) {
         push(to);
@@ -45,6 +45,49 @@ static inline void value(uint32_t op, uint32_t slot, uint32_t to)
         call(sub_005B6C20__lifted);
         g_esp += 12;
     } else g_backedges += script_evaluate(op, slot, to);
+}
+
+/* One arithmetic op writing to the output. Use the already decoded head and
+ * address for register and literal pairs. Other operands take the usual path. */
+static __attribute__((noinline)) void arithmetic(uint32_t head, const volatile guest_u32 *at, uint32_t to,
+                                                uint32_t slot, uint32_t op)
+{
+    uint32_t pair = at[1], ka = (pair >> 12) & 7, kb = (pair >> 28) & 7;
+    if ((ka == 1 || ka == 4) && (kb == 1 || kb == 4)) {
+        float a = ka == 1 ? *(const volatile guest_f32 *)(at + 2) : loadf(REGISTERS + (pair & 0xFFF) * 4u);
+        float b = kb == 1 ? *(const volatile guest_f32 *)(at + 3) : loadf(REGISTERS + ((pair >> 16) & 0xFFF) * 4u);
+        if (pair & 0x8000u) a = -a;
+        if (pair >> 31) b = -b;
+        storef(to, script_arithmetic(head & 0xFFFFu, a, b));
+        ++g_backedges;
+    } else evaluate_value(op, slot, to);
+}
+
+/* A single MOV to the output is common in material and particle scripts.
+ * The right operand is unused, but an indexed one has the guest SSE2
+ * fallback in script_op. Keep that case on the general path. */
+static inline __attribute__((always_inline)) void value(uint32_t op, uint32_t slot, uint32_t to)
+{
+    /* Each op and expression is contiguous in the guest window. Translate
+     * the two bases once, including on ARMv7 where words can be unaligned. */
+    const volatile guest_u32 *entry = GPTR(op);
+    if (entry[COUNT / 4] == 1) {
+        const volatile guest_u32 *at = GPTR(entry[OPS / 4]);
+        uint32_t head = at[0];
+        if (head == 0x00010001u) {
+            uint32_t pair = at[1], kind = (pair >> 12) & 7;
+            if ((kind == 1 || kind == 4) && !((0x60u >> ((pair >> 28) & 7)) & 1u)) {
+                uint32_t bits = kind == 1 ? at[2] : MEM32(REGISTERS + (pair & 0xFFF) * 4u);
+                MEM32(to) = bits ^ ((pair & 0x8000u) << 16);
+                ++g_backedges;
+                return;
+            }
+        } else if (head - 0x10004u < 4u) {
+            arithmetic(head, at, to, slot, op);
+            return;
+        }
+    }
+    evaluate_value(op, slot, to);
 }
 
 /* math.triangle / sawtooth, bodies 0x41C8B0 and 0x41C810: every step is rounded to float there. */
@@ -79,9 +122,10 @@ static void engine_call(uint32_t op)
 /* No op of `lifted_only` in the procedure? 2 in the table = already logged. */
 static int supported(uint32_t procedure, uint8_t *lifted_only, uint32_t codes, const char *who)
 {
-    uint32_t op = MEM32(procedure + PROC_OPS);
-    for (int32_t n = (int32_t)MEM32(procedure + OP_COUNT); n > 0; --n, op += OP_SIZE) {
-        uint32_t code = MEM32(op);
+    const volatile guest_u32 *op = GPTR(MEM32(procedure + PROC_OPS));
+#pragma clang loop unroll_count(2)
+    for (int32_t n = (int32_t)MEM32(procedure + OP_COUNT); n > 0; --n, op += OP_SIZE / 4) {
+        uint32_t code = *op;
         if (code < codes && lifted_only[code]) {
             if (lifted_only[code] == 1) {
                 lifted_only[code] = 2;

@@ -4,6 +4,7 @@ The player supplies the game folder. The APK carries the rebased PE images, the
 pretranslated shader library, and libcryostasis.so. It does not carry a replacement
 cryostasis.exe, ReShade, or a Direct3D compiler.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import linked_modules
+from android_abi import ABIS, API, ARM32, ARM64, subdir
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = next((path for path in (
@@ -82,7 +84,6 @@ SANITIZED_AUTOEXEC = """// Community patch 4103. PhysX hardware, fluids and clot
 @r.view = 40
 @render_vfx = 0
 @hitfx_lifetime = 18
-@r.fur = 1
 @d.physics=1
 @d.physics_buoyancy = 1
 @g.broken_icicles_count = 96
@@ -339,17 +340,36 @@ def gles_shader_library(source):
     return bytes(result)
 
 
+def check_library(path, abi):
+    if not path.is_file():
+        raise SystemExit(f"{path} missing for {abi}. Build both native libraries for this ABI first")
+    with path.open("rb") as binary:
+        header = binary.read(4096)
+    bits, machine = (1, 40) if abi == ARM32 else (2, 183)
+    if (len(header) < 20 or header[:6] != b"\x7fELF" + bytes((bits, 1))
+            or struct.unpack_from("<HH", header, 16) != (3, machine)):
+        raise SystemExit(f"{path} is not a shared library for {abi}")
+    # Both pinned NDK r27c targets emit .note.android.ident in the first
+    # page. Its first descriptor word is the API level of the linked ELF.
+    # A cached API 29 library would install on 26 and then fail to load.
+    note = struct.pack("<III8sI", 8, 132, 1, b"Android", API)
+    if note not in header:
+        raise SystemExit(f"{path} lacks the NDK r27c target API {API} note. Rebuild for {abi}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--abi", choices=(*ABIS, "universal"), default=ARM64)
+    variant = parser.parse_args().abi
+    abis = ABIS if variant == "universal" else (variant,)
     # CRYO_APK_LIBRARY / CRYO_APK_OUT let parallel experiment builds package without sharing files.
-    library = Path(os.environ.get("CRYO_APK_LIBRARY") or ROOT / "build/android/libcryostasis.so")
-    if not library.is_file():
-        raise SystemExit("libcryostasis.so is missing; build it with tools/build_android.py first")
-    texture_library = ROOT / "build/texconv/libtexconv.so"
-    if not texture_library.is_file():
-        raise SystemExit("libtexconv.so is missing; build it with tools/build_texconv.py first")
-    data = library.read_bytes()
-    if data[:5] != b"\x7fELF\x02" or struct.unpack_from("<HH", data, 16) != (3, 183):
-        raise SystemExit("libcryostasis.so is not an AArch64 ELF")
+    libraries, textures = {}, {}
+    for abi in abis:
+        override = "CRYO_APK_LIBRARY" if abi == abis[0] else "CRYO_APK_LIBRARY32"
+        libraries[abi] = Path(os.environ.get(override) or subdir(ROOT / "build/android", abi) / "libcryostasis.so")
+        textures[abi] = subdir(ROOT / "build/texconv", abi) / "libtexconv.so"
+        check_library(libraries[abi], abi)
+        check_library(textures[abi], abi)
     if not SHADERLIB.is_file():
         raise SystemExit("shader library is missing; build it with tools/build_cryo_shaders.py first")
     if LAUNCHER is None:
@@ -374,14 +394,20 @@ def main():
     if certificate_sha != signing["expected_cert_sha256"]:
         raise SystemExit("signing certificate SHA256 mismatch")
     ndk = sdk / "ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe"
-    out = Path(os.environ.get("CRYO_APK_OUT") or ROOT / "build/apk/cryostasis.apk")
+    out = Path(os.environ.get("CRYO_APK_OUT") or subdir(ROOT / "build/apk", variant) / "cryostasis.apk")
     with_vulkan = os.environ.get("CRYO_VULKAN", "0") == "1"
+    if with_vulkan and ARM32 in abis:
+        parser.error("the optional third-party Vulkan drivers require arm64-v8a")
     print("APK renderer features: " + ("Vulkan enabled" if with_vulkan else "GLES only"), flush=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    symbols = out.parent / "libcryostasis.unstripped.so"
-    shipped = out.parent / "libcryostasis.stripped.so"
-    shutil.copy2(library, symbols)
-    run(ndk, "--strip-unneeded", "-o", shipped, symbols)
+    symbols, shipped = {}, {}
+    for abi in abis:
+        folder = out.parent if len(abis) == 1 else out.parent / abi
+        folder.mkdir(parents=True, exist_ok=True)
+        symbols[abi] = folder / "libcryostasis.unstripped.so"
+        shipped[abi] = folder / "libcryostasis.stripped.so"
+        shutil.copy2(libraries[abi], symbols[abi])
+        run(ndk, "--strip-unneeded", "-o", shipped[abi], symbols[abi])
     sys.path.insert(0, str(LAUNCHER / "tools"))
     import launcher as port_launcher
     with tempfile.TemporaryDirectory(prefix="cryostasis-apk-", dir=out.parent) as temporary:
@@ -457,15 +483,16 @@ def main():
             sources[sources.index(shared[0])] = copy
         run(java / "javac.exe", "--release", "8", "-encoding", "UTF-8", "-cp", android, "-d", classes, *sources)
         run(java / "java.exe", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8",
-            "--lib", android, "--min-api", "29", "--output", dex, *sorted(classes.rglob("*.class")))
+            "--lib", android, "--min-api", str(API), "--output", dex, *sorted(classes.rglob("*.class")))
         unsigned = stage / "unsigned.apk"
         shutil.copy2(stage / "base.apk", unsigned)
         with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
             apk.write(dex / "classes.dex", "classes.dex")
-            apk.write(shipped, "lib/arm64-v8a/libcryostasis.so")
+            for abi in abis:
+                apk.write(shipped[abi], f"lib/{abi}/libcryostasis.so")
+                apk.write(textures[abi], f"lib/{abi}/libtexconv.so")
             for name, source in sorted(vulkan_libraries.items()):
                 apk.write(source, "lib/arm64-v8a/" + name)
-            apk.write(texture_library, "lib/arm64-v8a/libtexconv.so")
             if probe is not None:
                 apk.write(probe, "lib/arm64-v8a/" + probe.name)
             apk.write(packaged_shader, SHADER_ASSET, compress_type=zipfile.ZIP_STORED)
@@ -478,8 +505,10 @@ def main():
         "apk": str(out),
         "sha256": sha(out),
         "bytes": out.stat().st_size,
-        "library_sha256": sha(shipped),
-        "symbols_sha256": sha(symbols),
+        "library_sha256": sha(shipped[abis[0]]),
+        "symbols_sha256": sha(symbols[abis[0]]),
+        "abis": {abi: {"library_sha256": sha(shipped[abi]), "symbols_sha256": sha(symbols[abi]),
+                       "texconv_sha256": sha(textures[abi])} for abi in abis},
         "shader_library_sha256": packaged_shader_sha256,
         "shader_library_source_sha256": sha(SHADERLIB),
         "images": images,

@@ -37,6 +37,7 @@ static uint32_t lh_epoch = 1;       /* a program whose uniforms were sent before
 extern int cryo_light_half_lines(void) __attribute__((weak));   /* host: the in-game Graphics option */
 static int lh_lines(void)
 {
+    if (caps.minor < 2) return 0;
     static int env_checked, env_present, env_value;
     if (!env_checked) {
         const char *e = getenv("CRYO_GLES_LIGHTHALF");

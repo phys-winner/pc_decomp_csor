@@ -2,6 +2,7 @@
 static int glq_capture_wants(glq_rp rp)
 {
     static const glq_rp state[] = {
+        glq_rp_texture,
         glq_rp_glActiveTexture, glq_rp_glBindBuffer, glq_rp_glBindBufferRange, glq_rp_glBindSampler, glq_rp_glBindTexture, glq_rp_glBindVertexArray, glq_rp_glBindVertexBuffer,
         glq_rp_glBlendColor, glq_rp_glBlendEquationSeparatei, glq_rp_glBlendFuncSeparatei, glq_rp_glColorMaski, glq_rp_glCullFace, glq_rp_glDepthFunc, glq_rp_glDepthMask,
         glq_rp_glDepthRangef, glq_rp_glDisable, glq_rp_glDisableVertexAttribArray, glq_rp_glDisablei, glq_rp_glDrawArrays, glq_rp_glDrawArraysInstanced,

@@ -11,6 +11,7 @@ shader model 4 is the path the port boots, and that path calls the Direct3D 10 d
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -23,6 +24,67 @@ SHADER_ABI = 2  # android/render10/r10_shaderlib.h
 D3DX10_IMAGE = ROOT / "generated/input/d3dx10_39.dll"
 WORK = ROOT / "build/render10/shaderlib"
 OUTPUT = ROOT / "build/render10/cryo_shaderlib10.bin"
+
+# These are the five point -> four-vertex triangle-strip passes paired with
+# vertex shader 324fb088bf86cab2. No other GS can use that vertex input ABI.
+FLUID_GS = {"6b466715dc6a1c24", "1228cfcd70e45224", "f44598cf2b8ef287",
+            "dbd482cc0ac58464", "28b6fdfee3dc2f5a"}
+
+
+def expand_fluid(row):
+    """Run the original GS through the requested EmitVertex in each VS invocation.
+
+    The common VS reads two adjacent float4s from a typed buffer. Supply them
+    with a divisor of one and fold its scale/lifetime conversion into main.
+    Preserve the emitted varyings and apply the clip transform exactly once.
+    """
+    text = row["es"]
+    replacements = [
+        ("layout(points) in;\nlayout(max_vertices = 4, triangle_strip) out;", ""),
+        ("layout(location = 0) in vec4 v0[1];", "layout(location = 0) in vec4 particle_position;"),
+        ("layout(location = 1) in vec3 v1[1];", "layout(location = 1) in vec4 particle_velocity;"),
+        ("vec4 shader_in[1][2];", "vec4 shader_in[2];"),
+        ("shader_in[0][", "shader_in["),
+        ("void gs_main()\n{", "void gs_main()\n{\n    int corner = 0;"),
+        ("EmitVertex();", "if (corner++ == gl_VertexID) return;"),
+        ("EndPrimitive();", ""),
+        ("shader_in[0] = v0[0];", """float age = particle_position.w * uintBitsToFloat(983815946u);
+    shader_in[0] = vec4(particle_position.xyz * 128.0, isnan(age) ? 2.5 : min(age, 2.5));"""),
+        ("shader_in[1] = vec4(v1[0].x, v1[0].y, v1[0].z, shader_in[1].w);",
+         "shader_in[1] = particle_velocity;"),
+    ]
+    for before, after in replacements:
+        if before not in text:
+            raise ValueError(f"{row['hash']}: unexpected geometry shader, missing {before!r}")
+        text = text.replace(before, after)
+    if row["bindings"] != [[6, 320, 2147483647]] or row["ubos"] != [[0, 0]]:
+        raise ValueError(f"{row['hash']}: unexpected geometry shader bindings")
+    # Keep the original DXBC key for GSSetShader. Only GLES supports this
+    # expansion. A geometry SPIR-V module is not a valid vertex module.
+    row.update(type=1, es=text, bindings=[[6, 160, 2147483647]], spirv=b"")
+
+
+def lower_buffer_textures(row):
+    """Map VS typed reads (icicles and particle positions) to ES 3.0 texelFetch.
+
+    The DXVK buffer binding numbers 192 and 193 are not GLES texture units.
+    PS uses 0..5. Reserve 14 and 15 for these two vertex texture views.
+    """
+    text = row["es"]
+    if "samplerBuffer" not in text:
+        return
+    for slot in (0, 1):
+        decl = f"layout(binding = {192 + slot}) uniform highp samplerBuffer t{slot};"
+        if decl not in text:
+            continue
+        unit = 14 + slot
+        text = text.replace(decl, f"""layout(binding = {unit}) uniform highp sampler2D typed{slot};
+vec4 read_buffer{slot}(int i) {{ return texelFetch(typed{slot}, ivec2(i & 1023, i >> 10), 0); }}""")
+        text = text.replace(f"texelFetch(t{slot}, ", f"read_buffer{slot}(")
+        row["combined"].append([unit, slot, -1])
+    if "samplerBuffer" in text or row["type"] != 1:
+        raise ValueError(f"{row['hash']}: unexpected ES buffer texture")
+    row["es"] = text
 
 
 def containers(data):
@@ -133,7 +195,7 @@ def main():
         if "error" in row:
             failed.append((row.get("hash", "?"), row["error"]))
             continue
-        row["es"] = declare_base_vertex(lib.es_fixup(__import__("re").sub(r"/\*@Q\d+@\*/", "", row["es"]), row["type"] == 0))
+        row["es"] = declare_base_vertex(lib.es_fixup(re.sub(r"/\*@Q\d+@\*/", "", row["es"]), row["type"] == 0))
         row["vk"] = lib.vk_fixup(row["vk"], row["type"] == 0)
         row["interface"] = lib.interface(blob)
         row["sha"] = hashlib.sha256(blob).hexdigest()
@@ -160,10 +222,14 @@ def main():
         (WORK / "glslc-errors.txt").write_text("\n\n".join(f"{name}\n{error}" for name, error in errors), encoding="utf-8")
     ready = [row for row in kept if row["hash"] not in bad and row.get("spirv")]
     print(f"glslc rejected {len(bad)}, packing {len(ready)}", flush=True)
-    geometry = [row for row in ready if row["type"] == 2]
+    geometry = [row for row in ready if row["type"] == 2 and row["hash"] in FLUID_GS]
+    for row in geometry:
+        expand_fluid(row)
     ready = [row for row in ready if row["type"] in (0, 1)]
+    for row in ready:
+        lower_buffer_textures(row)
     if geometry:
-        print(f"geometry shaders skipped (the renderer draws vertex and pixel shaders): {len(geometry)}", flush=True)
+        print(f"geometry shaders expanded to instanced vertex shaders: {len(geometry)}", flush=True)
     if not ready:
         raise SystemExit("no shader survived translation")
     library, key, sizes = lib.pack(ready, [], [], [], b"cryostasis-sm4", version=SHADER_ABI)

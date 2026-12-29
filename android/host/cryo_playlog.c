@@ -377,10 +377,12 @@ void cryo_pl_save_written(const char *path, int fd, uint64_t opened_ns, int writ
     const char *name = save_file(path);
     if (!name) return;
     struct stat st;
-    int bad = fstat(fd, &st);
+    /* A gathered save is published only after closing the temporary file.
+     * A failed publish leaves an older slot at path. Do not log its size. */
+    int bad = fd >= 0 ? fstat(fd, &st) : (write_error || stat(path, &st));
     cryo_pl_event("pl-save", "written %s size=%lld ms=%.1f result=%s", name, bad ? -1LL : (long long)st.st_size,
                   opened_ns ? (double)(mono() - opened_ns) / 1e6 : -1.0,
-                  write_error ? strerror(write_error) : bad ? "fstat failed" : st.st_size ? "ok" : "EMPTY");
+                  write_error ? strerror(write_error) : bad ? "stat failed" : st.st_size ? "ok" : "EMPTY");
 }
 
 /* ------------------------------------------------------------ the writer thread */

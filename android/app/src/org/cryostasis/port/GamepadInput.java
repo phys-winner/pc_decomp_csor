@@ -22,8 +22,8 @@ import android.view.MotionEvent;
 final class GamepadInput {
     private static final String TAG = "BioShock";
     private static final int PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
-    /** The original force feedback sets motor speeds every tick; a one-shot outlasts the poll. */
-    private static final long RUMBLE_POLL_MS = 40, RUMBLE_MS = 1000, RUMBLE_RENEW_MS = 800;
+    /** Bound the pulse even if the UI thread stalls before the next poll. */
+    private static final long RUMBLE_POLL_MS = 40, RUMBLE_MS = 120, RUMBLE_RENEW_MS = 80;
     private final Handler handler;
     private int keys, hat, device = -1, logged = -1, rumbleMotors, rumbleLogged;
     private float leftX, leftY, rightX, rightY, leftTrigger, rightTrigger, keyLeftTrigger, keyRightTrigger;
@@ -63,8 +63,11 @@ final class GamepadInput {
 
     /** A mouse of its own: built-in sensors that call themselves a mouse do not count. */
     static boolean isMouse(InputDevice device) {
-        return device != null && !device.isVirtual() && device.isExternal() &&
-            (device.getSources() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE;
+        if (device == null || device.isVirtual() || !device.supportsSource(InputDevice.SOURCE_MOUSE)) return false;
+        // isExternal() first appeared in API 29. Older devices can still advertise actual pointer axes.
+        return Build.VERSION.SDK_INT >= 29 ? device.isExternal() :
+            device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_MOUSE) != null &&
+            device.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_MOUSE) != null;
     }
 
     static boolean externalInputAttached() {
@@ -221,7 +224,7 @@ final class GamepadInput {
             ++rumbleLogged;
             Log.i(TAG, "[pad] rumble " + left + "/" + right + " on " + (info == null ? "no device" : info.getName()));
         }
-        if (info == null) return;
+        if (!isGamepad(info)) return;
         try {
             if (Build.VERSION.SDK_INT >= 31) {
                 VibratorManager manager = info.getVibratorManager();

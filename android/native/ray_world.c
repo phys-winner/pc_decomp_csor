@@ -38,14 +38,36 @@ MATH int load_segment(struct segment *s, uint32_t at)
     s->direction = load_xyz(f + 7);
     s->low = load_xyz(f + 18);
     s->high = load_xyz(f + 21);
-    s->faces = 0;
-    if ((int32_t)count > 3) return 0;
-    for (uint32_t i = 0; (int32_t)i < (int32_t)count; ++i) {
-        uint32_t face = MEM32(at + 0x28 + 4 * i);
-        if (face > 5) return 0;
-        s->faces |= 1u << face;
+    if (__builtin_expect(count == 3, 1)) {
+        uint32_t x = MEM32(at + 0x28), y = MEM32(at + 0x2C), z = MEM32(at + 0x30);
+        if (x > 5 || y > 5 || z > 5) return 0;
+        s->faces = (1u << x) | (1u << y) | (1u << z);
+    } else {
+        s->faces = 0;
+        if ((int32_t)count > 3) return 0;
+        for (int32_t i = 0; i < (int32_t)count; ++i) {
+            uint32_t face = MEM32(at + 0x28 + 4 * i);
+            if (face > 5) return 0;
+            s->faces |= 1u << face;
+        }
     }
     return vmaxvq_f32(vmaxq_f32(vabsq_f32(s->start), vabsq_f32(s->end))) < 1.0e37f;
+}
+
+/* Keep single precision for each delta, and double for the quotient. */
+MATH int clip_axis(const struct segment *s, int face, int axis, float plane, float *along)
+{
+    if (!(s->faces & (1u << face))) return 1;
+    double from = s->start[axis] - plane;
+    if (face < 3) from = -from;
+    if (from > 0.0) {
+        double to = s->end[axis] - plane;
+        if (face < 3) to = -to;
+        if (to > 0.0) return 0;
+        float t = (float)(from / (from - to));
+        if (!(t < *along)) *along = t;
+    }
+    return 1;
 }
 
 /* 0x41AE10 for a box that lies at low, high. -1: not done, nothing written. */
@@ -55,25 +77,11 @@ MATH int segment_meets_box(const struct segment *s, uint32_t at, float32x4_t low
     float32x4_t p;
     if (!(vmaxvq_f32(vmaxq_f32(vabsq_f32(low), vabsq_f32(high))) < 1.0e37f)) return -1;
     if (!vminvq_u32(vandq_u32(vcgeq_f32(high, s->low), vcleq_f32(low, s->high)))) return 0;
-    for (uint32_t faces = s->faces; faces; faces &= faces - 1) {
-        int face = __builtin_ctz(faces);
-        double from, to;
-        float t;
-#define SIDE(i, plane, sign) from = sign (double)(vgetq_lane_f32(s->start, i) - vgetq_lane_f32(plane, i)); to = sign (double)(vgetq_lane_f32(s->end, i) - vgetq_lane_f32(plane, i)); break
-        switch (face) {
-        case 0: SIDE(0, low, -);
-        case 1: SIDE(1, low, -);
-        case 2: SIDE(2, low, -);
-        case 3: SIDE(0, high, +);
-        case 4: SIDE(1, high, +);
-        default: SIDE(2, high, +);
-        }
-#undef SIDE
-        if (!(from > 0.0)) continue;
-        if (to > 0.0) return 0;
-        t = (float)(from / (from - to));
-        if (!(t < along)) along = t;
-    }
+    /* Each face is visited at most once. Keep the bit order and the
+     * float deltas, but avoid the indirect branch for each plane. */
+    if (!clip_axis(s, 0, 0, low[0], &along) || !clip_axis(s, 1, 1, low[1], &along) ||
+        !clip_axis(s, 2, 2, low[2], &along) || !clip_axis(s, 3, 0, high[0], &along) ||
+        !clip_axis(s, 4, 1, high[1], &along) || !clip_axis(s, 5, 2, high[2], &along)) return 0;
     along = (float)((double)along + 9.999999747378752e-06);
     *FLOATS(at + 0x38) = along;
     p = vaddq_f32(s->start, vmulq_n_f32(s->direction, along));

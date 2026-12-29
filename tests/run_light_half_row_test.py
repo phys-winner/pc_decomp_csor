@@ -32,8 +32,8 @@ static void is(const char *what, float light, float haze)
 }
 int main(void)
 {
-    for (int first = 0; first < 2; ++first) {              /* the setting of the player */
-        const int other = !first;
+    for (int first = 0; first < 3; ++first) {
+        const int other = (first + 1) % 3;
         host_light_half_ready = host_haze_ready = 0; row_light = first; row_haze = 2; poll(0); is("start with config.cfg", first, 2);
         row_light = other; row_haze = 0; poll(0); is("a save with the other value is loaded", first, 2);
         poll(1); is("the options are opened after it", first, 2);

@@ -23,6 +23,9 @@ static float biquad_simd(const float *src, float *dst, uint32_t frames, float hi
     const float64x2_t b0 = vdupq_n_f64(b[0]), b_first = { b[1], b[2] }, b_second = { b[2], b[1] }, a1 = vdupq_n_f64(a[0]), a2 = vdupq_n_f64(a[1]), scale = vdupq_n_f64(inv);
     float64x2_t first = { history[0][0], history[1][1] }, second = { history[1][0], history[0][1] }, y1 = vcvt_f64_f32(vld1_f32(history[2])), y2 = vcvt_f64_f32(vld1_f32(history[3]));
     float64x2_t bias = vdupq_n_f64(bias_now);
+    /* Four stereo frames let Clang rotate the history registers and pair
+     * opposite bias signs without changing the order of the recurrence. */
+#pragma clang loop unroll_count(4)
     for (; frames; --frames, src += 2, dst += 2) {
         const float64x2_t in = vaddq_f64(bias, vcvt_f64_f32(vld1_f32(src)));
         float64x2_t sum = vmulq_f64(in, b0);

@@ -129,6 +129,27 @@ static int remove_unused_declarations(char **text, size_t *size, const char *con
 
 static int patch_controls_touch(char **text, size_t *size)
 {
+    /* The original RU "joystick speed" slider actually adjusted the engine's
+     * raw mouse dead band. Keep the saved band and give the stick its own gain
+     * right below mouse speed, also when the touch overlay is hidden. */
+    static const char pad_old[] =
+        "   menu_state_min = 0\n"
+        "   menu_state_max = 255\n"
+        "   state_cmd = \"@c.joystickdeadzone\"\n"
+        "   call OPTIONMENU_TEXT_JOYSTICKDEADZONE\n"
+        "   call run_state_slider_offset(Option_Controls_dist)\n";
+    static const char pad_en[] =
+        "   menu_state_min = 25; menu_state_max = 250\n"
+        "   state_cmd = \"@port_gamepad_speed\"\n"
+        "   get_value \"@port_gamepad_speed\"\n"
+        "   strf \"Gamepad look speed (%.0f): \"\n"
+        "   call run_state_slider_offset(Option_Controls_dist)\n";
+    static const char pad_ru[] =
+        "   menu_state_min = 25; menu_state_max = 250\n"
+        "   state_cmd = \"@port_gamepad_speed\"\n"
+        "   get_value \"@port_gamepad_speed\"\n"
+        "   strf \"\x91\xAA\xAE\xE0\xAE\xE1\xE2\xEC \xA3\xA5\xA9\xAC\xAF\xA0\xA4\xA0 (%.0f): \"\n"
+        "   call run_state_slider_offset(Option_Controls_dist)\n";
     static const char controls_old[] =
         "   if (Options_Controls_Mode = 6) call Menu_Options_Controls_Movement\n"
         "   if (Options_Controls_Mode = 7) call Menu_Options_Controls_Weapon\n"
@@ -225,9 +246,96 @@ static int patch_controls_touch(char **text, size_t *size)
     int russian = menu_text_russian();
     if (strstr(*text, "state_cmd = \"@port_touch_opacity\"")) return 0;
     return replace_unique(text, size, controls_old, controls_new) ||
+        (strstr(*text, pad_old) && replace_unique(text, size, pad_old, russian ? pad_ru : pad_en)) ||
         replace_unique(text, size, tabs_old, russian ? tabs_ru : tabs_en) ||
         replace_unique(text, size, bg_old, bg_new) ||
         replace_unique(text, size, proc_old, russian ? proc_ru : proc_en);
+}
+
+/* The same Video page runs in the main menu and during a pause. The strip
+ * between the tabs and the ruled rows is empty in both backgrounds. Use
+ * procedure arguments and saved registers: the float table is full on bios90.
+ * The community scripts cap shadows at Medium. Selecting High there would
+ * wrap to Off on the very next run_state_line. */
+static int patch_video_presets(char **text, size_t *size)
+{
+    static const char anchor[] = "procedure Menu_Options_Video\n{\n   call Set_Subline(290,0,140)\n";
+    static const char shadows_high[] =
+        "   menu_state_min = 0;  menu_state_max = 2\n   state_cmd = \"@_sys_shadows\"\n";
+    static const char presets[] =
+        "procedure Port_VideoPreset(float preset)\n{\n"
+        "   push ax\n   push bx\n   push _sys_vsync\n"
+        "   if (preset = 0)\n   {\n"
+        "      _sys_vdiffuse = 1\n      _sys_vnormal = 0\n      _sys_vspecular = 1\n"
+        "      _sys_shadows = 1\n      _sys_anisotropy = 0\n"
+        "      port_haze = 1\n      port_light_half = 1\n   }\n"
+        "   if (preset = 1)\n   {\n"
+        "      _sys_vdiffuse = 2\n      _sys_vnormal = 2\n      _sys_vspecular = 2\n"
+        "      _sys_shadows = 0\n      _sys_anisotropy = 0\n"
+        "      port_haze = 3\n      port_light_half = 2\n   }\n"
+        "   if (preset = 2)\n   {\n"
+        "      _sys_vdiffuse = 0\n      _sys_vnormal = 0\n      _sys_vspecular = 0\n"
+        "      _sys_shadows = %d\n      _sys_anisotropy = 1\n"
+        "      port_haze = 0\n      port_light_half = 0\n   }\n"
+        "   ax = _sys_vdiffuse\n   set_value \"@r.diffusemap\"\n"
+        "   ax = _sys_vnormal\n   set_value \"@r.normalmap\"\n"
+        "   ax = _sys_vspecular\n   set_value \"@r.specularmap\"\n"
+        "   ax = _sys_anisotropy\n   set_value \"@r.anisotropy\"\n"
+        "   call Apply_Shadow_Settings\n"
+        "   bx = 1\n   if (preset = 1) bx = 0\n"
+        "   ax = bx\n   set_value \"@r.waterreflection\"\n"
+        "   ax = bx\n   set_value \"@r.waterenvreflection\"\n"
+        "   ax = bx\n   set_value \"@r.caustic\"\n"
+        "   ax = bx\n   set_value \"@r.postglow\"\n"
+        "   ax = bx\n   set_value \"@r.fur\"\n"
+        "   ax = bx\n   set_value \"@audio_reverb\"\n"
+        "   ax = 0\n   set_value \"@p.hardware\"\n"
+        "   ax = 0\n   set_value \"@p.fluids\"\n"
+        "   ax = 0\n   set_value \"@p.cloth\"\n"
+        "   ax = 0\n   set_value \"@r.motionblur\"\n"
+        "   ax = 0\n   set_value \"@r.cameramotionblur\"\n"
+        "   ax = 0\n   set_value \"@r.antialiasing\"\n"
+        "   ax = 4\n   set_value \"@r.shadermodel\"\n"
+        /* Restart only for a change that ordinarily requires Video Apply.
+         * Do not apply a pending VSync edit, or change the display mode. */
+        "   bx = 0\n"
+        "   if (sys_vdiffuse != _sys_vdiffuse) bx = 1\n"
+        "   if (sys_vnormal != _sys_vnormal) bx = 1\n"
+        "   if (sys_vspecular != _sys_vspecular) bx = 1\n"
+        "   if (sys_anisotropy != _sys_anisotropy) bx = 1\n"
+        "   if (sys_fluids != 0) bx = 1\n"
+        "   if (sys_shadermodel != 4) bx = 1\n"
+        "   push bx\n   call Reset_System_Settings\n   call SaveConfig\n   pop bx\n"
+        "   pop _sys_vsync\n   if (bx) command \"v.restart\"\n"
+        "   pop bx\n   pop ax\n}\n\n"
+        "procedure Port_VideoButton(float x0, float w, float preset)\n{\n"
+        "   window.x = 0\n   window.y = 0\n"
+        "   local_x = mouse_pos_x\n   local_y = mouse_pos_y\n"
+        "   result = 0\n   if (SubMenu = 0) call CheckMouseInRectP(x0,116,w,44)\n"
+        "   push result\n"
+        "   color_rgba 35, 18, 8, 40\n   if (result) color_rgba 35, 18, 8, 80\n"
+        "   simpletexture \"gfx\\white.bmp\"\n"
+        "   2drect.x = x0\n   2drect.y = 120\n   2drect.w = w\n   2drect.h = 36\n"
+        "   render_pic\n   2drect 0,0,0,0\n"
+        "   _call strlen(&str_ax)\n   window.x = x0 + (w - result*12)/2\n   window.y = 130\n"
+        "   textsize 16, 16\n   text_align 0\n   color_rgba _def_menu_text\n"
+        "   simpletexture \"TEXTURE_TEXT_PATH\\NewFont.tga\"\n   printtext 0.75\n"
+        "   pop result\n"
+        "   if (result) if (mouse_keys & 128)\n   {\n"
+        "      mouse_keys = 0\n      menu_mouse_click = 1\n      sound Sound_Menu_Click\n"
+        "      call Port_VideoPreset(preset)\n   }\n}\n\n"
+        "%s"
+        "   str_ax = \"%s\"\n   call Port_VideoButton(108, 178, 0)\n"
+        "   str_ax = \"%s\"\n   call Port_VideoButton(298, 119, 1)\n"
+        "   str_ax = \"%s\"\n   call Port_VideoButton(429, 119, 2)\n";
+    char replacement[4096];
+    int ru = menu_text_russian();
+    int n = snprintf(replacement, sizeof replacement, presets, strstr(*text, shadows_high) ? 2 : 1, anchor,
+        ru ? "\x8F\xAE \xE3\xAC\xAE\xAB\xE7\xA0\xAD\xA8\xEE" : "Default",
+        ru ? "\x8C\xA8\xAD\xA8\xAC\xE3\xAC" : "Minimum",
+        ru ? "\x8C\xA0\xAA\xE1\xA8\xAC\xE3\xAC" : "Maximum");
+    if (n < 0 || (size_t)n >= sizeof replacement) return -1;
+    return replace_unique(text, size, anchor, replacement);
 }
 
 static int patch_options(char **text, size_t *size)
@@ -347,11 +455,12 @@ static int patch_options(char **text, size_t *size)
         "   call OPTIONMENU_TEXT_HAZE\n"
         "   call run_state_line(Option_Video_dist)\n"
         "\n"
-        "   menu_state_min = 0;  menu_state_max = 1\n"
+        "   menu_state_min = 0;  menu_state_max = 2\n"
         "   state_cmd = \"@port_light_half\"\n"
         "   get_value   \"@port_light_half\"\n"
-        "   case 0;   call OPTIONMENU_STATE_OFF\n"
-        "   case 1;   call OPTIONMENU_STATE_ON\n"
+        "   case 0;   call OPTIONMENU_STATE_LIGHTFULL\n"
+        "   case 1;   state_text \"1/2\"\n"
+        "   case 2;   call OPTIONMENU_STATE_LIGHTECO\n"
         "   call OPTIONMENU_TEXT_LIGHTHALF\n"
         "   call run_state_line(Option_Video_dist)\n"
         "\n"
@@ -402,12 +511,19 @@ static int patch_options(char **text, size_t *size)
     static const char page_reset_new[] =
         "procedure Menu_Options\n{\n   menu_subline = -1\n   tmp_line = 0\n"
         "   if (OptionFrameY != 160) OptionFrameY = 160\n";
+    /* Back writes the current config before the Apply dialog. Only its
+     * confirmed exit (10) skips the normal save on leaving Options. */
+    static const char audio_apply_old[] =
+        "   set_value \"@audio_reverb\"\n\n   call Reset_System_Settings\n";
+    static const char audio_apply_new[] =
+        "   set_value \"@audio_reverb\"\n\n   call Reset_System_Settings\n"
+        "   if (next_options_state = 10) call SaveConfig\n";
     int already_patched = strstr(*text, "if (OptionFrameY != 160) OptionFrameY = 160") &&
         strstr(*text, video_mode_new) && strstr(*text, aspect_funcs_new) && strstr(*text, aspect_new) &&
         strstr(*text, "state_cmd = \"@port_gauge_y\"") &&
         ((strstr(*text, qa_en) || strstr(*text, qa_ru)) && (strstr(*text, gain_en) || strstr(*text, gain_ru))) &&
-        (haze_row ? strstr(*text, "state_cmd = \"@port_haze_row\"") != NULL :
-                    strstr(*text, "state_cmd = \"@port_haze_row\"") == NULL) &&
+        (haze_row ? strstr(*text, "state_cmd = \"@port_haze\"") != NULL :
+                    strstr(*text, "state_cmd = \"@port_haze\"") == NULL) &&
         (!haze_row || strstr(*text, video_gap_new) != NULL) &&
         (haze_row ? (strstr(*text, "state_cmd = \"@port_light_half\"") != NULL &&
                      strstr(*text, "state_cmd = \"@port_fps_limit\"") != NULL) :
@@ -416,6 +532,7 @@ static int patch_options(char **text, size_t *size)
     if (already_patched) { free(work); return 0; }
     if (replace_unique(&work, &n, decl_old, decl_new) ||
         replace_unique(&work, &n, page_reset_old, page_reset_new) ||
+        (strstr(*text, audio_apply_old) && replace_unique(&work, &n, audio_apply_old, audio_apply_new)) ||
         replace_unique(&work, &n, video_mode_old, video_mode_new) ||
         replace_unique(&work, &n, aspect_funcs_old, aspect_funcs_new) ||
         replace_unique(&work, &n, aspect_old, aspect_new) ||
@@ -524,6 +641,8 @@ static int patch_config_vars(char **text, size_t *size)
         "float port_ui_full = 1\n"
         "float port_gamma = 1\n"
         "float port_aim_tap = 1\n"
+        "float port_gamepad_speed = 100\n"
+        "float port_aim_assist = 0\n"
         "float port_gauge_x\n"
         "float port_gauge_model_y\n"
         "float port_gauge_large_x\n"
@@ -842,9 +961,13 @@ static int patch_language_text(char **text, size_t *size, int russian)
         "\nprocedure OPTIONMENU_STATE_HAZEHALF\n{\n   state_text \"\x8F\xAE\xAB\xAE\xA2\xA8\xAD\xAD\xA0\xEF\"\n}\n"
         "\nprocedure OPTIONMENU_STATE_HAZEQUARTER\n{\n   state_text \"\x97\xA5\xE2\xA2\xA5\xE0\xE2\xAD\xA0\xEF\"\n}\n";
     static const char light_en[] =
-        "\nprocedure OPTIONMENU_TEXT_LIGHTHALF\n{\n   str_ax = \"Half-size light: \"\n}\n";
+        "\nprocedure OPTIONMENU_TEXT_LIGHTHALF\n{\n   str_ax = \"Lighting: \"\n}\n"
+        "\nprocedure OPTIONMENU_STATE_LIGHTFULL\n{\n   state_text \"Normal\"\n}\n"
+        "\nprocedure OPTIONMENU_STATE_LIGHTECO\n{\n   state_text \"Economy\"\n}\n";
     static const char light_ru[] =
-        "\nprocedure OPTIONMENU_TEXT_LIGHTHALF\n{\n   str_ax = \"\x91\xA2\xA5\xE2 \xA2 \xAF\xAE\xAB\xE0\xA0\xA7\xAC\xA5\xE0\xA0: \"\n}\n";
+        "\nprocedure OPTIONMENU_TEXT_LIGHTHALF\n{\n   str_ax = \"\x8E\xE1\xA2\xA5\xE9\xA5\xAD\xA8\xA5: \"\n}\n"
+        "\nprocedure OPTIONMENU_STATE_LIGHTFULL\n{\n   state_text \"\x8E\xA1\xEB\xE7\xAD\xAE\xA5\"\n}\n"
+        "\nprocedure OPTIONMENU_STATE_LIGHTECO\n{\n   state_text \"\x9D\xAA\xAE\xAD\xAE\xAC\xA8\xEF\"\n}\n";
     int has_qa = strstr(*text, qa_name) != NULL, has_gain = strstr(*text, gain_name) != NULL;
     int has_gauge = strstr(*text, gauge_name) != NULL;
     int has_haze = strstr(*text, haze_name) != NULL;
@@ -972,6 +1095,13 @@ static int patch_port_rows(char **text, size_t *size)
         "   call OPTIONMENU_STATE_OFF\n"
         "   if (ax) call OPTIONMENU_STATE_ON\n"
         "   str_ax = \"On-screen buttons: \"\n"
+        "   call run_state_line(Option_Controls_dist)\n"
+        "   menu_state_min = 0; menu_state_max = 1\n"
+        "   state_cmd = \"@port_aim_assist\"\n"
+        "   get_value \"@port_aim_assist\"\n"
+        "   call OPTIONMENU_STATE_OFF\n"
+        "   if (ax) call OPTIONMENU_STATE_ON\n"
+        "   str_ax = \"Aim assist: \"\n"
         "   call run_state_line(Option_Controls_dist)\n";
     static const char show_ru[] =
         "   menu_state_min = 0; menu_state_max = 1\n"
@@ -980,6 +1110,13 @@ static int patch_port_rows(char **text, size_t *size)
         "   call OPTIONMENU_STATE_OFF\n"
         "   if (ax) call OPTIONMENU_STATE_ON\n"
         "   str_ax = \"\x9D\xAA\xE0\xA0\xAD\xAD\xEB\xA5 \xAA\xAD\xAE\xAF\xAA\xA8: \"\n"
+        "   call run_state_line(Option_Controls_dist)\n"
+        "   menu_state_min = 0; menu_state_max = 1\n"
+        "   state_cmd = \"@port_aim_assist\"\n"
+        "   get_value \"@port_aim_assist\"\n"
+        "   call OPTIONMENU_STATE_OFF\n"
+        "   if (ax) call OPTIONMENU_STATE_ON\n"
+        "   str_ax = \"\x8F\xAE\xAC\xAE\xE9\xEC \xA2 \xAF\xE0\xA8\xE6\xA5\xAB\xA8\xA2\xA0\xAD\xA8\xA8: \"\n"
         "   call run_state_line(Option_Controls_dist)\n";
     static const char touch_en[] =
         "   menu_state_min = 0; menu_state_max = 2\n"
@@ -1101,6 +1238,159 @@ static int patch_idle_pose(char **text, size_t *size)
     return replace_unique(text, size, wake_old, wake_new) || replace_unique(text, size, raise_old, raise_new);
 }
 
+/* The player's PPSh emits three jets 16 times per shot and six more sprites
+ * per hot-barrel update. Keep both loops and all random draws, including the
+ * velocity of every jet, and gate only AddGFXObject. cx counts down to 1.
+ * The six heat sprites divide into 3 pairs: at quarter quality keep one and
+ * use the existing symmetric spin sample for half a second one on average.
+ * No new script variables (the largest map nearly fills the float table). */
+static int patch_ppsh_smoke(char **text, size_t *size)
+{
+    static const char smoke[] = "   str \"gfx_ppsh_smoke\"\n   _call AddGFXObject\n";
+    static const char thin_smoke[] =
+        "   str \"gfx_ppsh_smoke\"\n"
+        "   if (port_haze >= 0.5)\n"
+        "   {\n"
+        "      if (cx & 1) exit\n"
+        "      if (port_haze >= 1.5)\n"
+        "      {\n"
+        "         if (cx & 2) exit\n"
+        "      }\n"
+        "   }\n"
+        "   _call AddGFXObject\n";
+    static const char heat[] = "      str \"gfx_ppsh_heat\"\n      _call AddGFXObject\n";
+    static const char thin_heat[] =
+        "      str \"gfx_ppsh_heat\"\n"
+        "      if (port_haze >= 0.5)\n"
+        "      {\n"
+        "         if (cx & 1) goto NEXT_HEAT\n"
+        "         if (port_haze >= 1.5)\n"
+        "         {\n"
+        "            if (cx = 6) goto NEXT_HEAT\n"
+        "            if (cx = 2)\n"
+        "            {\n"
+        "               if (gfxobj.aspeed.z < 6) goto NEXT_HEAT\n"
+        "            }\n"
+        "         }\n"
+        "      }\n"
+        "      _call AddGFXObject\n"
+        "      NEXT_HEAT:\n";
+    /* Approximate the opacity of n overlapping sprites at the endpoints of
+     * the triangle wave with 255*(1-(1-alpha/255)^n). Keep the cheap wave in
+     * .Draw instead of evaluating powers for each live sprite every frame. */
+    static const char alpha[] = "   alpha \\\n     triangle 32, 80, -1, 0\n";
+    static const char smoke_alpha[] =
+        "   if (port_haze < 0.5)\n"
+        "   {\n"
+        "      alpha \\\n        triangle 32, 80, -1, 0\n"
+        "   }\n"
+        "   if (port_haze >= 0.5)\n"
+        "   {\n"
+        "      if (port_haze < 1.5)\n"
+        "      {\n"
+        "         alpha \\\n           triangle 60, 115, -1, 0\n"
+        "      }\n"
+        "      if (port_haze >= 1.5)\n"
+        "      {\n"
+        "         alpha \\\n           triangle 106, 124, -1, 0\n"
+        "      }\n"
+        "   }\n";
+    static const char heat_alpha[] = "   _call math.triangle(0, 32, -1, 0)\n   alpha result\n";
+    static const char thin_heat_alpha[] =
+        "   if (port_haze < 0.5) _call math.triangle(0, 32, -1, 0)\n"
+        "   if (port_haze >= 0.5)\n"
+        "   {\n"
+        "      if (port_haze < 1.5) _call math.triangle(0, 60, -1, 0)\n"
+        "      if (port_haze >= 1.5) _call math.triangle(0, 106, -1, 0)\n"
+        "   }\n"
+        "   alpha result\n";
+    return replace_unique(text, size, smoke, thin_smoke) ||
+        replace_unique(text, size, heat, thin_heat) ||
+        replace_unique(text, size, alpha, smoke_alpha) ||
+        replace_unique(text, size, heat_alpha, thin_heat_alpha);
+}
+
+/* Economy keeps the half-resolution light buffer. Skip only the named
+ * transient light commands, never their flames, hits or random draws.
+ * Require the full ordered list of original lines, including duplicates.
+ * The small-bullet coin toss stays before its guarded statement. */
+static int patch_shot_lights(char **text, size_t *size)
+{
+    static const char *const player[] = {
+        "      create_light Player_Light_LargeBulletFlash\n",
+        "      if (ax > 0.5) create_light Player_Light_BulletFlash;\n",
+        "      create_light Player_Light_PPSHFire\n",
+        "      create_light Player_Light_PPSHFire\n",
+        "   create_light Player_Light_PistolFire\n"
+    };
+    static const char *const enemy[] = {
+        "       create_light Game_Light_MosinFire\n",
+        "       create_light game_light_mosinfire_red\n",
+        "        create_light Game_Light_PpshFire_blue\n",
+        "        create_light Game_Light_PpshFire_red\n",
+        "       create_light Game_Light_MosinFire\n",
+        "       create_light game_light_mosinfire_red\n"
+    };
+    static const char open[] = "   if (port_light_half < 1.5)\n   {\n";
+    static const char close[] = "   }\n";
+    int ch = strstr(*text, "procedure Fire_Make(float weapon_type, float fire_type)") != NULL;
+    const char *const *expected = ch ? enemy : player;
+    size_t count = ch ? sizeof enemy / sizeof *enemy : sizeof player / sizeof *player;
+    const char *lines[6], *p = *text;
+    size_t guarded = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const char *at = strstr(p, "create_light");
+        if (!at) return -1;
+        while (at > p && at[-1] != '\n') --at;
+        size_t len = strlen(expected[i]);
+        if (strncmp(at, expected[i], len)) return -1;
+        lines[i] = at;
+        p = at + len;
+        if ((size_t)(at - *text) >= sizeof open - 1 &&
+            !memcmp(at - (sizeof open - 1), open, sizeof open - 1) &&
+            !strncmp(p, close, sizeof close - 1)) ++guarded;
+    }
+    if (strstr(p, "create_light")) return -1;
+    if (guarded || strstr(*text, "port_light_half")) return guarded == count ? 0 : -1;
+    size_t n = *size + count * (sizeof open + sizeof close - 2);
+    char *next = malloc(n + 1);
+    if (!next) return -1;
+    char *to = next;
+    p = *text;
+    for (size_t i = 0; i < count; ++i) {
+        size_t before = (size_t)(lines[i] - p), len = strlen(expected[i]);
+        memcpy(to, p, before); to += before;
+        memcpy(to, open, sizeof open - 1); to += sizeof open - 1;
+        memcpy(to, lines[i], len); to += len;
+        memcpy(to, close, sizeof close - 1); to += sizeof close - 1;
+        p = lines[i] + len;
+    }
+    memcpy(to, p, *size - (size_t)(p - *text) + 1);
+    free(*text);
+    *text = next;
+    *size = n;
+    return 0;
+}
+
+/* sub_5354B0 supplies the room's preset on each listener update, while the
+ * pause menu already asks for 0. Override only the index sent to FMOD, after
+ * the map's ForcedReverb override. 0 is "01. Disable" in reverbs.fev.
+ * The EAX row is only visible with audio_driver 2. Video presets can
+ * also disable the room DSP on the software path without switching drivers. */
+static int patch_reverb(char **text, size_t *size)
+{
+    static const char old[] = "  _call audio.SetReverbByIndex(rev)\n";
+    static const char guarded[] =
+        "  if (audio_driver > 0) if (audio_reverb = 0) rev = 0\n"
+        "  _call audio.SetReverbByIndex(rev)\n";
+    const char *start = strstr(*text, "procedure Sound_SetReverb(float rev)\n{\n audio.project \"reverbs.fev\"\n");
+    const char *force = start ? strstr(start, " if (ForcedReverb>0) rev = ForcedReverb;\n") : NULL;
+    const char *end = start ? strstr(start, "\n}") : NULL;
+    const char *call = strstr(*text, old);
+    if (!force || !end || !call || force >= call || call >= end || strstr(call + 1, old)) return -1;
+    return replace_unique(text, size, old, guarded);
+}
+
 static int patch_nothing(char **text, size_t *size) { (void)text; (void)size; return 0; }
 
 int cryo_menu_patch_target(const char *relative)
@@ -1112,7 +1402,11 @@ int cryo_menu_patch_target(const char *relative)
         is_path(relative, "Data/Scripts/menu/menu_gui.s") ||
         is_path(relative, "Data/Scripts/game/saveconfig.s") ||
         is_path(relative, "Data/Scripts/game/loadsave.s") ||
+        is_path(relative, "Data/Scripts/sounds/reverb.sndshader") ||
         is_path(relative, "Data/Scripts/game/ricochet.s") ||
+        is_path(relative, "Data/Scripts/gfx/shots/ppsh.gfx") ||
+        is_path(relative, "Data/Scripts/game/shots.s") ||
+        is_path(relative, "Data/Scripts/game/ch_shots.s") ||
         is_path(relative, "Data/Scripts/g_config_vars.s") ||
         is_path(relative, "Data/Scripts/g_vars.s") ||
         is_path(relative, "Data/Scripts/game/gamevars.s") ||
@@ -1129,8 +1423,15 @@ int cryo_menu_patch(const char *relative, char **text, size_t *size)
     else if (is_path(relative, "Data/Scripts/menu/menu.s")) patch = patch_main_title;
     else if (is_path(relative, "Data/Scripts/menu/menu_gui.s")) patch = patch_cursor;
     else if (is_path(relative, "Data/Scripts/game/saveconfig.s")) patch = patch_saveconfig;
+    else if (is_path(relative, "Data/Scripts/sounds/reverb.sndshader")) patch = patch_reverb;
     else if (is_path(relative, "Data/Scripts/game/loadsave.s")) patch = patch_loadsave;
     else if (is_path(relative, "Data/Scripts/game/ricochet.s")) patch = patch_ricochet;
+    else if (is_path(relative, "Data/Scripts/gfx/shots/ppsh.gfx")) patch = patch_ppsh_smoke;
+    else if (is_path(relative, "Data/Scripts/game/shots.s") || is_path(relative, "Data/Scripts/game/ch_shots.s")) {
+        const char *renderer = getenv("BIOSHOCK_RENDERER");
+        if (renderer && *renderer && strcmp(renderer, "gles")) return 0;
+        patch = patch_shot_lights;
+    }
     else if (is_path(relative, "Data/Scripts/g_config_vars.s")) patch = patch_config_vars;
     else if (is_path(relative, "Data/Scripts/gui/showweapon.cfg")) patch = patch_idle_pose;
     else if (is_path(relative, "Data/Scripts/g_vars.s") || is_path(relative, "Data/Scripts/game/gamevars.s")) patch = patch_nothing;
@@ -1154,7 +1455,8 @@ int cryo_menu_patch(const char *relative, char **text, size_t *size)
     char *work = to_lf(*text, *size, &n, &crlf);
     if (!work) return -1;
     if (patch(&work, &n) ||
-        (is_path(relative, "Data/Scripts/menu/menu_options.s") && (patch_controls_touch(&work, &n) || patch_port_rows(&work, &n)))) {
+        (is_path(relative, "Data/Scripts/menu/menu_options.s") &&
+            (patch_controls_touch(&work, &n) || patch_port_rows(&work, &n) || patch_video_presets(&work, &n)))) {
         free(work); return -1;
     }
     static const char *const unused_config[] = { "movies_seen" };
@@ -1164,7 +1466,8 @@ int cryo_menu_patch(const char *relative, char **text, size_t *size)
         "tutorial_72", "journal_blend_alpha", "inertion_saved", "mousespeed_saved", "fov_saved", "player_screendamage",
         "voice_length", "ind.colibrate", "ind.start_transf", "debug_wpnsz"
     };
-    static const char *const unused_gamevars[] = { "wp_wavetime", "waypoint_alpha", "pl_wind_freq" };
+    /* effects.prc mentions pl_wind_time only in two commented-out debug format strings. */
+    static const char *const unused_gamevars[] = { "wp_wavetime", "waypoint_alpha", "pl_wind_freq", "pl_wind_time" };
     /* Not MenuVideo[16] and SavedGameDescription[32]: the scripts use them as MenuVideo0 + n and SavedGameDescription0 + n
      * (rows of the save page). Strings have a table of their own, they do not count for the 4096 floats. */
     static const char *const unused_menu[] = {

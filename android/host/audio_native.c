@@ -13,8 +13,11 @@
  *
  * The producer is FMOD's output thread (bioshock_fmod_output.c). It sleeps, with the
  * guest machine released, until the callback leaves the FIFO below its
- * low-water mark, then renders to the high-water mark, one 10 ms mixer tick
- * higher. The low-water mark is one device burst plus a margin for the
+ * low-water mark, then renders to the high-water mark, one 1024-frame
+ * mixer block higher (21.3 ms at 48 kHz, or a 10 ms interval with batching
+ * disabled). After a long wait for the guest
+ * the producer can refill two more blocks if the FIFO is still below the
+ * low-water mark. The low-water mark is one device burst plus a margin for the
  * producer's wake-up, its wait for the machine and the render: a FIFO underrun
  * widens the margin at once by how late the producer was, and every 10 s
  * without one halves its distance to what the producer's answers need.
@@ -57,6 +60,7 @@
 #include <unistd.h>
 #ifdef VOID_ANDROID_APP
 #include <aaudio/AAudio.h>
+#include <dlfcn.h>
 #endif
 
 #define FIFO_FRAMES 16384u                   /* a power of two: 341 ms at 48 kHz */
@@ -88,7 +92,7 @@ static uint32_t boot_margin_ms = MENU_MARGIN_MS; /* producer thread only */
 
 /* ------------------------------------------------------------- logging */
 /* The producer reports; only the log thread touches storage (session log or
- * <userdata>/bioshock.audio.log, two rotating 8 MB files). */
+ * <userdata>/cryostasis.audio.log, two rotating 8 MB files). */
 #define AUDIO_LOG_SEGMENT_BYTES 8000000L
 #define AUDIO_LOG_LINE_BYTES 640
 #define AUDIO_LOG_QUEUE_COUNT 32
@@ -135,8 +139,8 @@ static void audio_log_append(const char *line)
     if (!dir || !*dir) return;
     size_t size = strlen(line);
     char path[1200], previous[1200];
-    snprintf(path, sizeof path, "%s/bioshock.audio.log", dir);
-    snprintf(previous, sizeof previous, "%s/bioshock.audio.1.log", dir);
+    snprintf(path, sizeof path, "%s/cryostasis.audio.log", dir);
+    snprintf(previous, sizeof previous, "%s/cryostasis.audio.1.log", dir);
     FILE *file = fopen(path, "ab");
     if (!file) return;
     if (fseek(file, 0, SEEK_END)) { fclose(file); return; }
@@ -767,7 +771,7 @@ static void fault_poll(int64_t now)
     audio_log_message("[aaudio] fault injection: %s x%u", kind, count);
 }
 
-/* Event lines for <userdata>/bioshock.audio.log, each kind at most every 5 s. */
+/* Event lines for <userdata>/cryostasis.audio.log, each kind at most every 5 s. */
 enum { EV_STARTED, EV_OPEN, EV_START, EV_ROUTE, EV_STALL, EV_XRUN, EV_EVENTS };
 
 static void audio_report(unsigned event, int code, int64_t now)
@@ -810,8 +814,11 @@ static aaudio_result_t device_create(AAudioStream **out, int32_t rate, int low)
     if (rate > 0) AAudioStreamBuilder_setSampleRate(builder, rate);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setPerformanceMode(builder, low ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY : AAUDIO_PERFORMANCE_MODE_NONE);
-    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
-    AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+    /* AAudio itself is available on API 26, but these tags arrived in 28. */
+    void (*usage)(AAudioStreamBuilder *, aaudio_usage_t) = dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setUsage");
+    void (*content)(AAudioStreamBuilder *, aaudio_content_type_t) = dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setContentType");
+    if (usage) usage(builder, AAUDIO_USAGE_GAME);
+    if (content) content(builder, AAUDIO_CONTENT_TYPE_MUSIC);
     AAudioStreamBuilder_setDataCallback(builder, data_callback, NULL);
     AAudioStreamBuilder_setErrorCallback(builder, error_callback, NULL);
     result = AAudioStreamBuilder_openStream(builder, out);
@@ -984,6 +991,13 @@ static void age_drain(int64_t position, int64_t at)
     }
 }
 
+/* Use only complete bursts. On Honor, filling the last 4 frames beyond
+ * 2 x 960 increased xruns without adding a callback's worth of headroom. */
+static int stream_can_grow(int32_t size, int32_t capacity, int32_t burst)
+{
+    return size > 0 && burst > 0 && capacity > size && capacity - size >= burst;
+}
+
 /* Device underruns: the callback came late; one burst more of device queue. */
 static void stream_tune(int64_t now)
 {
@@ -991,8 +1005,8 @@ static void stream_tune(int64_t now)
     if (xruns > stream_xruns) {
         int32_t size = AAudioStream_getBufferSizeInFrames(stream), capacity = AAudioStream_getBufferCapacityInFrames(stream);
         int32_t burst = AAudioStream_getFramesPerBurst(stream), grown = size;
-        if (now - stream_started_ns >= START_GRACE_NS && size > 0 && burst > 0 && capacity > size)
-            grown = AAudioStream_setBufferSizeInFrames(stream, size + burst < capacity ? size + burst : capacity);
+        if (now - stream_started_ns >= START_GRACE_NS && stream_can_grow(size, capacity, burst))
+            grown = AAudioStream_setBufferSizeInFrames(stream, size + burst);
         stat_xruns += xruns - stream_xruns;
         stream_xruns = xruns;
         audio_report(EV_XRUN, (int)grown, now);
@@ -1228,7 +1242,22 @@ int void_audio_wait(uint32_t timeout_ms)
         int64_t step = (pause & 1u) ? 50000000LL : running ? 20000000LL : 5000000LL, until = now + step;
         if (until > end) until = end;
         struct timespec deadline = { (time_t)(until / 1000000000LL), (long)(until % 1000000000LL) };
-        while (sem_timedwait_monotonic_np(&demand, &deadline) && errno == EINTR) {}
+        /* The producer is the only waiter. Android 8 has only the absolute
+         * CLOCK_REALTIME API. Translate the remaining interval for it. */
+        static int (*wait_mono)(sem_t *, const struct timespec *);
+        static int resolved;
+        if (!resolved) {
+            wait_mono = dlsym(RTLD_DEFAULT, "sem_timedwait_monotonic_np");
+            resolved = 1;
+        }
+        if (wait_mono) {
+            while (wait_mono(&demand, &deadline) && errno == EINTR) {}
+        } else {
+            clock_gettime(CLOCK_REALTIME, &deadline);
+            deadline.tv_nsec += (long)(until - now);
+            if (deadline.tv_nsec >= 1000000000L) { deadline.tv_nsec -= 1000000000L; ++deadline.tv_sec; }
+            while (sem_timedwait(&demand, &deadline) && errno == EINTR) {}
+        }
         now = (int64_t)void_monotonic_ns();
     }
     woke_ns = now;
@@ -1244,10 +1273,19 @@ uint32_t void_audio_want(void)
     uint32_t level = fifo_level(), high = atomic_load(&high_water);
     if (level >= high) return 0;
     uint32_t want = (high - level + BLOCK - 1u) / BLOCK * BLOCK, room = (FIFO_FRAMES - level) / BLOCK * BLOCK;
-    /* One DSP block per turn: enough headroom without crossing the existing
-     * FIFO capacity or turning a late fill into a long guest ownership burst. */
     if (mix_batch_enabled() && want > MIX_BATCH_FRAMES) want = MIX_BATCH_FRAMES;
     return want < room ? want : room;
+}
+
+/* Each block lasts 21.3 ms. Under sustained 40-50 ms waits, relinquishing
+ * the machine after every block can drain even a full 250 ms FIFO. Allow
+ * up to three normal blocks per wake, only while still below low water.
+ * After 8 ms of work don't start another block on this turn. */
+uint32_t void_audio_catch_up(unsigned completed)
+{
+    if (completed >= 3 || !mix_batch_enabled() || fifo_level() >= atomic_load(&low_water)) return 0;
+    if ((int64_t)void_monotonic_ns() - machine_ns >= INT64_C(8000000)) return 0;
+    return void_audio_want();
 }
 
 uint32_t void_audio_region(uint32_t *guest, uint32_t frames)

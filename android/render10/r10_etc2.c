@@ -53,7 +53,12 @@ static int table_for(const int16_t residual[8],int n,int punch)
         int16x8_t mod=vbslq_s16(vcgtq_s16(v,vdupq_n_s16((int16_t)mid)),vdupq_n_s16((int16_t)b),vdupq_n_s16((int16_t)a));
         int16x8_t d=vreinterpretq_s16_u16(vandq_u16(vreinterpretq_u16_s16(vsubq_s16(v,mod)),valid));
         int32x4_t e=vaddq_s32(vmull_s16(vget_low_s16(d),vget_low_s16(d)),vmull_s16(vget_high_s16(d),vget_high_s16(d)));
+#if defined(__aarch64__)
         err=vaddvq_s32(e);
+#else
+        int32x2_t pair=vadd_s32(vget_low_s32(e),vget_high_s32(e));
+        err=vget_lane_s32(vpadd_s32(pair,pair),0);
+#endif
 #else
         err=0;
         for(int j=0;j<n;j++) {

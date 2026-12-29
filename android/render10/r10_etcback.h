@@ -87,12 +87,12 @@ static uint8_t *etc_read_back(r10_resource *r, gl_res *g, uint32_t sub, uint32_t
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw); glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read); glGetIntegerv(GL_CURRENT_PROGRAM, &used);
     glGetIntegerv(GL_VIEWPORT, vp); glGetIntegerv(GL_ACTIVE_TEXTURE, &active); glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
     glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound); glGetIntegerv(GL_SAMPLER_BINDING, &sampler); glGetBooleani_v(GL_COLOR_WRITEMASK, 0, mask);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound); glGetIntegerv(GL_SAMPLER_BINDING, &sampler); glGetBooleanv(GL_COLOR_WRITEMASK, mask);
     const GLenum enables[8] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_SAMPLE_COVERAGE, GL_SAMPLE_MASK, GL_RASTERIZER_DISCARD };
-    GLboolean enabled[8], blend = glIsEnabledi(GL_BLEND, 0), clip = caps.clip_distance ? glIsEnabled(GL_CLIP_DISTANCE0_EXT) : 0;
-    for (int i = 0; i < 8; ++i) { enabled[i] = glIsEnabled(enables[i]); glDisable(enables[i]); }
-    glDisablei(GL_BLEND, 0); if (clip) glDisable(GL_CLIP_DISTANCE0_EXT);
-    glColorMaski(0, 1, 1, 1, 1);
+    GLboolean enabled[8], blend = glIsEnabled(GL_BLEND), clip = caps.clip_distance ? glIsEnabled(GL_CLIP_DISTANCE0_EXT) : 0;
+    for (int i = 0; i < 8; ++i) { if (!caps.minor && enables[i] == GL_SAMPLE_MASK) { enabled[i] = 0; continue; } enabled[i] = glIsEnabled(enables[i]); glDisable(enables[i]); }
+    gles_blend_on(0, 0); if (clip) glDisable(GL_CLIP_DISTANCE0_EXT);
+    gles_color_mask(0, 1, 1, 1, 1);
     GLuint tex, fbo;
     glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, r->fmt->srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, (GLsizei)w, (GLsizei)h);
@@ -109,9 +109,9 @@ static uint8_t *etc_read_back(r10_resource *r, gl_res *g, uint32_t sub, uint32_t
     glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &tex);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw); glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read); glUseProgram((GLuint)used);
     glViewport(vp[0], vp[1], vp[2], vp[3]); glBindTexture(GL_TEXTURE_2D, (GLuint)bound); glBindSampler(0, (GLuint)sampler); glActiveTexture((GLenum)active);
-    glColorMaski(0, mask[0], mask[1], mask[2], mask[3]);
+    gles_color_mask(0, mask[0], mask[1], mask[2], mask[3]);
     for (int i = 0; i < 8; ++i) if (enabled[i]) glEnable(enables[i]);
-    if (blend) glEnablei(GL_BLEND, 0);
+    if (blend) gles_blend_on(0, 1);
     if (clip) glEnable(GL_CLIP_DISTANCE0_EXT);
     gles_shadow_reset();
     if (logged++ < 8) R10_LOG("ETC2: level %u of a %ux%u %s read back from the GPU, error %04X", sub, r->desc.width, r->desc.height, r->fmt->name, e);

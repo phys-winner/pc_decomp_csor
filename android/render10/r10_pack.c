@@ -201,26 +201,28 @@ void r10_texture_copy(r10_device *d, r10_resource *dst, uint32_t dst_sub, uint32
         const uint8_t *raw = whole && src->pack_raw ? src->pack_raw[src_sub] : NULL;
         int same = raw && src->fmt && dst->fmt && src->fmt->kind == R10_FMT_BC && dst->fmt->kind == R10_FMT_BC &&
                    src->fmt->bc == dst->fmt->bc && dst->desc.usage != D3D10_USAGE_STAGING;
-        if (src->converted && dst->converted && whole) {
+        if (src->converted && dst->converted && whole && !d->be->pack_reupload) {
             /* Both hold the pack's blocks: the copy keeps them, and the level remembers its source's original. */
             dst->pack_raw[dst_sub] = src->pack_raw[src_sub];
             ++st.copies;
-        } else if (src->converted && !dst->converted && same) {
-            /* Into a decoded texture: the level's original blocks, decoded there; the source stays converted. */
+        } else if (same && (src->converted || dst->converted)) {
+            if (dst->converted) {
+                /* ES 3.0 cannot blit compressed blocks. Use the same pack upload
+                 * as a copy from a decoded texture, without a GPU readback. */
+                const utx_entry *e = pack_find(dst, dw, dh, raw, r10_format_row_pitch(dst->fmt, dw), 0);
+                if (e && pack_upload(d, dst, dst_sub, dw, dh, e)) {
+                    ++st.level_copies;
+                    return;
+                }
+                pack_restore(d, dst, dst_sub, "copy into a converted texture");
+            }
+            /* The destination now takes original BC blocks. Preserve the source. */
             uint32_t pitch = r10_format_row_pitch(dst->fmt, dw);
             d->be->resource_update(d, dst, dst_sub, 0, 0, 0, dw, dh, 1, raw, pitch, pitch * r10_format_rows(dst->fmt, dh));
             void_texture_cache_used((uint64_t)pitch * r10_format_rows(dst->fmt, dh));
             if (dst->pack_raw) dst->pack_raw[dst_sub] = raw;
             ++st.level_copies;
             return;
-        } else if (!src->converted && dst->converted && same) {
-            /* From a decoded texture whose level the pack has: the pack's converted copy of it. */
-            const utx_entry *e = pack_find(dst, dw, dh, raw, r10_format_row_pitch(dst->fmt, dw), 0);
-            if (e && pack_upload(d, dst, dst_sub, dw, dh, e)) {
-                ++st.level_copies;
-                return;
-            }
-            pack_restore(d, dst, dst_sub, "copy into a converted texture");
         } else {
             pack_restore(d, src, UINT32_MAX, "copy from a converted texture");
             pack_restore(d, dst, whole ? dst_sub : UINT32_MAX, "copy into a converted texture");

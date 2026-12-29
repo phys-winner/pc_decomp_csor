@@ -14,6 +14,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __arm__
+/* ARMv7 NEON has paired unzip/zip and non-fused multiply-accumulate.
+ * The final conversion must still round to nearest, not truncate. */
+#define vfmaq_f32 vmlaq_f32
+#define vfmsq_f32 vmlsq_f32
+#define vuzp1q_f32(a,b) vuzpq_f32(a,b).val[0]
+#define vuzp2q_f32(a,b) vuzpq_f32(a,b).val[1]
+#define vzip1q_f32(a,b) vzipq_f32(a,b).val[0]
+#define vzip2q_f32(a,b) vzipq_f32(a,b).val[1]
+static inline float32x4_t vpaddq_f32(float32x4_t a, float32x4_t b)
+{
+    return vcombine_f32(vpadd_f32(vget_low_f32(a), vget_high_f32(a)),
+                        vpadd_f32(vget_low_f32(b), vget_high_f32(b)));
+}
+static inline int32x4_t vcvtnq_s32_f32(float32x4_t v)
+{
+    float32x4_t bias = vdupq_n_f32(12582912.0f);
+    v = vmaxq_f32(vdupq_n_f32(-32768.0f), vminq_f32(v, vdupq_n_f32(32767.0f)));
+    return vcvtq_s32_f32(vsubq_f32(vaddq_f32(v, bias), bias));
+}
+#endif
+
 /* codec object + 0xF4: decoder state */
 #define STATE 0xF4u
 #define OVERLAP 9284u         /* float [2 buffers][2 channels][32][18] */
@@ -345,11 +367,11 @@ typedef float32x4_t F;
 
 static inline void transpose(F v[4])
 {
-    F a = vtrn1q_f32(v[0], v[1]), b = vtrn2q_f32(v[0], v[1]), c = vtrn1q_f32(v[2], v[3]), d = vtrn2q_f32(v[2], v[3]);
-    v[0] = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(a), vreinterpretq_f64_f32(c)));
-    v[1] = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(b), vreinterpretq_f64_f32(d)));
-    v[2] = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(a), vreinterpretq_f64_f32(c)));
-    v[3] = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(b), vreinterpretq_f64_f32(d)));
+    float32x4x2_t ab = vtrnq_f32(v[0], v[1]), cd = vtrnq_f32(v[2], v[3]);
+    v[0] = vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0]));
+    v[1] = vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1]));
+    v[2] = vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0]));
+    v[3] = vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1]));
 }
 
 /* rows of 18 floats, one per subband -> 18 vectors */

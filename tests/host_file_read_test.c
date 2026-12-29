@@ -31,6 +31,10 @@ void void_blocking_end(void) {
     if (on_reentry) { void (*hook)(void) = on_reentry; on_reentry = NULL; hook(); }
 }
 int void_vm_writable(uint32_t a,uint32_t n) { return a<2000000 && n<=2000000-a; }
+int void_vm_readable(uint32_t a,uint32_t n) { return void_vm_writable(a,n); }
+#include "host_file_trace_stubs.h"
+void void_machine_offer_audio(void) {}
+void void_perf_add_calls(int kind, uint64_t calls, uint64_t bytes) { (void)kind; (void)calls; (void)bytes; }
 uint64_t void_perf_now_ns(void) { return 0; }
 void void_perf_add(int kind,uint64_t ns,uint64_t bytes) { (void)kind;(void)ns;(void)bytes; }
 void void_log(const char *fmt,...) { (void)fmt; }

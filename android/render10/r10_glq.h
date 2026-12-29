@@ -11,13 +11,16 @@
 
 extern int glq_active;
 extern void *_Atomic glq_gl_tp;                 /* thread pointer of the GL thread */
-#define glq_on_gl_thread (atomic_load_explicit(&glq_gl_tp, memory_order_relaxed) == __builtin_thread_pointer())
+#include "r10_thread_id.h"
+#define glq_on_gl_thread (atomic_load_explicit(&glq_gl_tp, memory_order_relaxed) == glq_tp())
 
 /* 1: caller is the producer and must run gles_init as a closure on the GL thread. */
 int glq_bounce_init(void);
 void glq_run_sync(void (*fn)(void *), void *arg);
 /* Queued closure on the GL thread; size bytes of arg are copied (direct call when the queue is off). */
 void glq_run_async(void (*fn)(void *), const void *arg, uint32_t size);
+/* The consecutive texture state changes from one sampler binding. */
+void glq_bind_texture(GLuint unit, GLenum target, GLuint tex, GLuint sampler, int activate, int set_sampler);
 void glq_shutdown(void);
 /* Hold the queue mutex across a group of producer calls; nested calls are supported. */
 void glq_batch_begin(void);
@@ -75,6 +78,8 @@ void glq_glDeleteSync(GLsync sync);
 
 void glq_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage);
 void glq_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data);
+/* Only for newly allocated, fenced ranges in the stream ring. */
+void glq_write_ring(GLintptr offset, GLsizeiptr size, const void *data);
 void glq_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data);
 void glq_glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data);
 void glq_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels);

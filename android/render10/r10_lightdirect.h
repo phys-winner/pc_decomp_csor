@@ -72,6 +72,7 @@ enum { LD_R_SYNC, LD_R_OTHER, LD_R_SHADER, LD_R_STATE, LD_R_COLOR, LD_R_ALPHA, L
 
 static int ld_flags(void)
 {
+    if (caps.minor < 2) return 0;
     static int f = -1;
     if (f < 0) {
         const char *e = getenv("CRYO_GLES_LIGHTDIRECT");

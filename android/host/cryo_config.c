@@ -233,10 +233,11 @@ static const char *port_gauge_migration(void)
 }
 
 /* The settings that this port adds to config.cfg, with the values for a config that does not know them. */
-static void menu_defaults(struct assign out[14])
+enum { MENU_DEFAULTS = 15 };
+static void menu_defaults(struct assign out[MENU_DEFAULTS])
 {
     const char *qa_option = getenv("PORT_OPTION_QA_CHEATS");
-    const struct assign list[14] = {
+    const struct assign list[MENU_DEFAULTS] = {
         { "port_qa_cheats", qa_option && !strcmp(qa_option, "1") ? "1" : "0" },
         { "port_fmod_headroom", port_gain_migration() },
         { "port_gauge_y", port_gauge_migration() },
@@ -250,6 +251,7 @@ static void menu_defaults(struct assign out[14])
         { "port_touch_invert_y", "0" },
         { "port_touch_scale", "1" },
         { "port_touch_opacity", "0.5" },
+        { "audio_reverb", "1" }, /* Legacy profiles without the key keep the original sound. */
         { NULL, NULL }
     };
     memcpy(out, list, sizeof list);
@@ -286,7 +288,7 @@ static void ensure_menu_settings(const char *path)
     if (!text) return;
     before = size;
     const char *nl = config_line_end(text, size);
-    struct assign defaults[14];
+    struct assign defaults[MENU_DEFAULTS];
     menu_defaults(defaults);
     int ok = 1;
     for (struct assign *a = defaults; a->key; ++a) ok &= append_config_assignment(&text, &size, a->key, a->value, nl);
@@ -1027,8 +1029,10 @@ static void log_menu_anchor_miss(const char *relative)
 {
     static const char *const targets[] = {
         "Data/Scripts/menu/menu_options.s", "Data/Scripts/menu/menu_gui.s",
+        "Data/Scripts/sounds/reverb.sndshader",
         "Data/Scripts/game/saveconfig.s", "Data/Scripts/g_config_vars.s",
-        "Data/Scripts/g_vars.s", "interface/menu.cfg"
+        "Data/Scripts/g_vars.s", "interface/menu.cfg", "Data/Scripts/gfx/shots/ppsh.gfx",
+        "Data/Scripts/game/shots.s", "Data/Scripts/game/ch_shots.s"
     };
     static unsigned warned;
     size_t n = strlen(relative);
@@ -1080,7 +1084,7 @@ int cryo_potato_file(const char *relative, int truncate, int append)
     else if (potato) potato_script(&text, &size);
     if (cryo_menu_patch(relative, &text, &size) < 0) log_menu_anchor_miss(relative);
     if (config) {
-        struct assign migration[14];
+        struct assign migration[MENU_DEFAULTS];
         menu_defaults(migration);
         for (struct assign *a = migration; a->key; ++a)
             append_config_assignment(&text, &size, a->key, a->value, "\n");

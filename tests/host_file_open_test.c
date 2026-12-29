@@ -1,5 +1,10 @@
 #define _GNU_SOURCE
 /* Exercise shipped path/open code with real Linux files; no device required. */
+#ifdef __ANDROID__
+#define TEST_TMP "/data/local/tmp"
+#else
+#define TEST_TMP "/tmp"
+#endif
 #define main read_regression_main
 #include "host_file_read_test.c"
 #undef main
@@ -77,7 +82,7 @@ static void file_order_test(const char *root) {
 /* WSL1 has no memfd; preserve anonymous seekable-file semantics for the PC test. */
 static long potato_test_memfd(long number, const char *name, unsigned flags) {
     (void)number; (void)name; (void)flags;
-    char path[] = "/tmp/cryo-potato-view-XXXXXX";
+    char path[] = TEST_TMP "/cryo-potato-view-XXXXXX";
     int fd = mkstemp(path); if (fd >= 0) unlink(path); return fd;
 }
 #define syscall potato_test_memfd
@@ -141,7 +146,7 @@ static void log_write(const char *text) {
     CHECK(WriteFile_impl()==1&&MEM32(0x5000)==strlen(text));
 }
 static void log_is(const char *host,const char *text) {
-    char got[256];logq_drain(&kept_queue);int fd=open(host,O_RDONLY);CHECK(fd>=0);
+    char got[256];logq_drain(&kept_logs[0].queue);int fd=open(host,O_RDONLY);CHECK(fd>=0);
     ssize_t n=read(fd,got,sizeof got-1);CHECK(n>=0);got[n]=0;close(fd);CHECK(!strcmp(got,text));
 }
 static void kept_log_test(const char *root) {
@@ -150,38 +155,38 @@ static void kept_log_test(const char *root) {
     snprintf(host,sizeof host,"%s/render.log",dir);
     pthread_once(&file_options_once,file_options_init);
     file_options.redirect=1;
-    close_test(log_open(CREATE_ALWAYS_,0));CHECK(kept_log.fd<0);
+    close_test(log_open(CREATE_ALWAYS_,0));CHECK(kept_logs[0].fd<0);
     log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);log_write("one\n");close_test(1);
-    int fd=kept_log.fd;CHECK(fd>=0&&!kept_log.busy);log_is(host,"one\n");
+    int fd=kept_logs[0].fd;CHECK(fd>=0&&!kept_logs[0].busy);log_is(host,"one\n");
     uint64_t epoch=read_epoch;
-    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);CHECK(file_get(1)->fd==fd&&kept_log.busy);
+    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);CHECK(file_get(1)->fd==fd&&kept_logs[0].busy);
     CHECK(file_seek(file_get(1),0,SEEK_CUR)==0);log_write("two\n");log_is(host,"one\ntwo\n");close_test(1);
     log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);log_write("three\n");close_test(1);
-    log_is(host,"one\ntwo\nthree\n");CHECK(kept_log.fd==fd&&read_epoch==epoch);
+    log_is(host,"one\ntwo\nthree\n");CHECK(kept_logs[0].fd==fd&&read_epoch==epoch);
     /* A second handle while the first is open gets its own descriptor. */
     log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);
     void_object first=objects[0];
     log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);CHECK(file_get(1)->fd!=fd&&!file_get(1)->kept_log);
     log_write("four\n");CHECK(read_epoch==epoch+2);close_test(1);
     objects[0]=first;log_write("five\n");close_test(1);
-    CHECK(kept_log.fd==fd&&!kept_log.busy);log_is(host,"one\ntwo\nthree\nfour\nfive\n");
+    CHECK(kept_logs[0].fd==fd&&!kept_logs[0].busy);log_is(host,"one\ntwo\nthree\nfour\nfive\n");
     /* Delete, also while a handle is open: the next open makes a new file. */
-    CHECK(delete_file(LOG_PATH));CHECK(kept_log.fd<0&&!kept_log.host);CHECK(fcntl(fd,F_GETFD)<0);
+    CHECK(delete_file(LOG_PATH));CHECK(kept_logs[0].fd<0&&!kept_logs[0].host);CHECK(fcntl(fd,F_GETFD)<0);
     log_open(OPEN_ALWAYS_,0);log_write("new\n");
-    fd=kept_log.fd;CHECK(fd>=0);CHECK(delete_file(LOG_PATH));CHECK(kept_log.fd<0&&fcntl(fd,F_GETFD)>=0);
+    fd=kept_logs[0].fd;CHECK(fd>=0);CHECK(delete_file(LOG_PATH));CHECK(kept_logs[0].fd<0&&fcntl(fd,F_GETFD)>=0);
     log_write("lost\n");close_test(1);CHECK(fcntl(fd,F_GETFD)<0);
     log_open(OPEN_ALWAYS_,0);log_write("again\n");close_test(1);log_is(host,"again\n");
     /* Truncate and rename start over; a reader turns the shortcut off. */
-    close_test(log_open(CREATE_ALWAYS_,ERROR_ALREADY_EXISTS_));CHECK(kept_log.fd<0);log_is(host,"");
-    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);log_write("x\n");close_test(1);CHECK(kept_log.fd>=0);
-    CHECK(move_file(LOG_PATH,"C:\\Games\\Cryostasis\\errors.log"));CHECK(kept_log.fd<0);
-    log_open(OPEN_ALWAYS_,0);log_write("y\n");close_test(1);log_is(host,"y\n");CHECK(kept_log.fd>=0);
+    close_test(log_open(CREATE_ALWAYS_,ERROR_ALREADY_EXISTS_));CHECK(kept_logs[0].fd<0);log_is(host,"");
+    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);log_write("x\n");close_test(1);CHECK(kept_logs[0].fd>=0);
+    CHECK(move_file(LOG_PATH,"C:\\Games\\Cryostasis\\errors.log"));CHECK(kept_logs[0].fd<0);
+    log_open(OPEN_ALWAYS_,0);log_write("y\n");close_test(1);log_is(host,"y\n");CHECK(kept_logs[0].fd>=0);
     uint32_t error=0,h=create_file(LOG_PATH,GENERIC_READ_,OPEN_EXISTING_,0,&error);
-    CHECK(h!=WIN_INVALID_HANDLE&&!error&&kept_log.fd<0);close_test(h);
-    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);CHECK(!file_get(1)->kept_log);close_test(1);CHECK(kept_log.fd<0);
+    CHECK(h!=WIN_INVALID_HANDLE&&!error&&kept_logs[0].fd<0);close_test(h);
+    log_open(OPEN_ALWAYS_,ERROR_ALREADY_EXISTS_);CHECK(!file_get(1)->kept_log);close_test(1);CHECK(kept_logs[0].fd<0);
     CHECK(delete_file("C:\\Games\\Cryostasis\\errors.log"));CHECK(delete_file(LOG_PATH));
     /* Many lines through the queue: position, size and a reader never see less than what was written. */
-    kept_log.off=0;size_t total=0;struct stat st;static char big[200000],want[200000];
+    kept_logs[0].off=0;size_t total=0;struct stat st;static char big[200000],want[200000];
     for(int i=0;i<5000;++i){
         char line[64];int n=snprintf(line,sizeof line,"line %d of the engine\n",i);
         log_open(OPEN_ALWAYS_,i?ERROR_ALREADY_EXISTS_:0);CHECK(file_seek(file_get(1),0,SEEK_END)==(off_t)total);
@@ -190,13 +195,47 @@ static void kept_log_test(const char *root) {
         if(i%977==0){CHECK(!file_size(file_get(1),&st)&&st.st_size==(off_t)total);}
         close_test(1);
     }
-    CHECK(kept_log.fd>=0&&!kept_log.shared&&total<sizeof want);
-    h=create_file(LOG_PATH,GENERIC_READ_,OPEN_EXISTING_,0,&error);CHECK(h!=WIN_INVALID_HANDLE&&kept_log.fd<0);close_test(h);
+    CHECK(kept_logs[0].fd>=0&&!kept_logs[0].shared&&total<sizeof want);
+    h=create_file(LOG_PATH,GENERIC_READ_,OPEN_EXISTING_,0,&error);CHECK(h!=WIN_INVALID_HANDLE&&kept_logs[0].fd<0);close_test(h);
     fd=open(host,O_RDONLY);CHECK(fd>=0&&read(fd,big,sizeof big)==(ssize_t)total&&!memcmp(big,want,total));close(fd);
     CHECK(delete_file(LOG_PATH));
+    /* render.log and errors.log line by line in turn: an own queue each, no line in the wrong file. */
+    kept_logs[0].off=kept_logs[1].off=0;
+    static const char *const both[2]={LOG_PATH,"C:\\Games\\Cryostasis\\errors.log"};static char text[2][100000];size_t size[2]={0,0};
+    for(int i=0;i<4000;++i){
+        int k=i%3==2;char line[64];int n=snprintf(line,sizeof line,"%s %d\n",k?"error":"render",i);
+        h=create_file(both[k],GENERIC_WRITE_,OPEN_ALWAYS_,0,&error);CHECK(h!=WIN_INVALID_HANDLE&&error==(size[k]?ERROR_ALREADY_EXISTS_:0));
+        CHECK(file_get(1)->kept_log==k+1);CHECK(file_seek(file_get(1),0,SEEK_END)==(off_t)size[k]);
+        log_write(line);memcpy(text[k]+size[k],line,(size_t)n);size[k]+=(size_t)n;close_test(1);
+    }
+    /* Read through a separate OS descriptor before a guest open can drain anything.
+       The crash handler uses this same bounded flush routine. */
+    void_files_log_flush();
+    for(int k=0;k<2;++k){
+        snprintf(host,sizeof host,"%s/%s",dir,k?"errors.log":"render.log");
+        fd=open(host,O_RDONLY);CHECK(fd>=0&&read(fd,big,sizeof big)==(ssize_t)size[k]&&!memcmp(big,text[k],size[k]));close(fd);
+        CHECK(kept_logs[k].fd>=0&&!kept_logs[k].shared);
+        h=create_file(both[k],GENERIC_WRITE_,OPEN_ALWAYS_,0,&error);
+        CHECK(h==1 && file_get(h)->kept_log==k+1);
+        ARG(0)=h;
+        if(k==0){
+            /* A deferred error on errors.log cannot affect render.log. */
+            logq *q=&kept_logs[1].queue;
+            pthread_mutex_lock(&q->lock); q->error=ENOSPC; pthread_mutex_unlock(&q->lock);
+        }else{
+            kept_log_sync(file_get(h));
+            CHECK(!FlushFileBuffers_impl() && void_get_last_error()==112);
+        }
+        CHECK(FlushFileBuffers_impl());
+        close_test(h);
+        h=create_file(both[k],GENERIC_READ_,OPEN_EXISTING_,0,&error);CHECK(h!=WIN_INVALID_HANDLE&&kept_logs[k].fd<0);close_test(h);
+        snprintf(host,sizeof host,"%s/%s",dir,k?"errors.log":"render.log");
+        fd=open(host,O_RDONLY);CHECK(fd>=0&&read(fd,big,sizeof big)==(ssize_t)size[k]&&!memcmp(big,text[k],size[k]));close(fd);
+        CHECK(delete_file(both[k]));
+    }
     CHECK(!rmdir(dir));snprintf(dir,sizeof dir,"%s/userdata",root);CHECK(!rmdir(dir));
     file_options.redirect=0;
-    puts("PASS render.log keeps one descriptor: appends, second handle, delete, truncate, rename, reader");
+    puts("PASS render.log and errors.log keep one descriptor each: appends, second handle, delete, truncate, rename, reader, both in turn");
 }
 /* Every combination of the six places a text file can be in; the size tells which one was read. Order: translation in the layer
  * of fixes, in the folder, in the archive; then the English file in the layer, in the folder, in the archive. English both in the
@@ -248,7 +287,7 @@ static void fix_layer_test(const char *root) {
 #define OPEN_TEST_MAIN main
 #endif
 int OPEN_TEST_MAIN(int argc,char **argv) {
-    char root[]="/tmp/cryo-file-open-XXXXXX";CHECK(mkdtemp(root));
+    char root[]=TEST_TMP "/cryo-file-open-XXXXXX";CHECK(mkdtemp(root));
     snprintf(game_root,sizeof game_root,"%s",root);
     snprintf(data_root,sizeof data_root,"%s/userdata",root);
     char dir[2048],asset[2048],other[2048],save[2048];

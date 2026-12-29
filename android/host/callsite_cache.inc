@@ -22,7 +22,7 @@ typedef struct {
 } site_ext;
 typedef struct { uint32_t key, unused; recomp_func_t fn; } site_big_entry;
 typedef struct { site_big_entry e[1u << SITE_BIG_BITS]; } site_big;
-_Static_assert(sizeof(site_ext) == 64, "an extension is one cache line");
+_Static_assert(sizeof(site_ext) <= 64, "an extension fits in one cache line");
 static site_ext *site_exts;
 static site_big *site_bigs;
 static uint32_t site_ext_used, site_big_used;

@@ -6,7 +6,7 @@ static const char *const list[][2] = {
     { "port_qa_cheats", "0" }, { "port_fmod_headroom", "0.50" }, { "port_gauge_y", "86.700" }, { "port_haze", "1" },
     { "port_light_half", "1" }, { "port_fps_limit", "60" }, { "port_gyro_enabled", "0" }, { "port_gyro_mode", "0" },
     { "port_gyro_sensitivity", "1" }, { "port_touch_sensitivity", "0.22" }, { "port_touch_invert_y", "0" },
-    { "port_touch_scale", "1" }, { "port_touch_opacity", "0.5" }
+    { "port_touch_scale", "1" }, { "port_touch_opacity", "0.5" }, { "audio_reverb", "1" }
 };
 enum { COUNT = sizeof list / sizeof list[0] };
 
@@ -33,7 +33,7 @@ static int check(const char *name, const char *original, size_t size)
 
 int main(int argc, char **argv)
 {
-    static const char stored[] = "@r.view = 40\n@port_fps_limit = 30\n@port_light_half = 0\n";
+    static const char stored[] = "@audio_reverb = 0\n@r.view = 40\n@port_fps_limit = 30\n@port_light_half = 0\n";
     int ok = check("empty", "", 0) & check("no line end at the end", "@r.view = 40", 12) &
              check("CRLF", "@r.view = 40\r\n@r.sky = 1\r\n", 26) & check("stored values stay", stored, sizeof stored - 1);
     for (int i = 1; i < argc; ++i) {

@@ -242,10 +242,7 @@ COM_METHOD(dev, PSSetShader, 2)
 COM_METHOD(dev, GSSetShader, 2)
 {
     r10_effect_keep();
-    r10_device *d = dev();
-    r10_shader *s = ARG(1) ? (r10_shader *)r10_object_from(ARG(1), R10_KIND_GS) : NULL;
-    if (s && !d->disabled_gs_logged++) R10_LOG("geometry shader bound: its draws are skipped");
-    SET_REF(d->st.gs.shader, s);
+    r10_bind_geometry_shader(dev(), ARG(1));
     return 0;
 }
 COM_METHOD(dev, VSGetConstantBuffers, 4) { r10_effect_flush(); r10_device *d = dev(); get_slots((void *const *)d->st.vs.cb, R10_CB_SLOTS, ARG(1), ARG(2), ARG(3)); return 0; }
@@ -374,8 +371,10 @@ void r10_bind_geometry_shader(r10_device *d, uint32_t gs_guest)
 {
     if (!d) return;
     r10_shader *gs = gs_guest ? (r10_shader *)r10_object_from(gs_guest, R10_KIND_GS) : NULL;
-    if (gs && !d->disabled_gs_logged++) R10_LOG("geometry shader bound by an effect pass: its draws are skipped");
-    SET_REF(d->st.gs.shader, gs);
+    if (d->st.gs.shader != gs) {
+        SET_REF(d->st.gs.shader, gs);
+        d->st.dirty |= R10_DIRTY_SHADERS;
+    }
 }
 
 static void draw(r10_device *d, int indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t base, uint32_t first_instance)
@@ -393,8 +392,16 @@ static void draw(r10_device *d, int indexed, uint32_t count, uint32_t instances,
     if ((!d->st.vs.shader || !d->st.vs.shader->lib) && r10_effect_bind_latest(d) && seen <= 8)
         R10_LOG("draw rebound from effect pass caller %08X", g_cur_func);
     if (!count || !instances) return;
-    if (d->st.gs.shader) return;
     if (!d->st.vs.shader || !d->st.vs.shader->lib) return;
+    /* Only the five fluid passes were translated to an instanced VS. Their
+     * input ABI is the point-list vertex shader paired with them in the FXO. */
+    r10_shader *gs = d->st.gs.shader;
+    if (gs && (d->be != &r10_gles_backend || !gs->be || !gs->lib || gs->lib->type != 1 ||
+               d->st.vs.shader->hash != UINT64_C(0x324fb088bf86cab2) || indexed || instances != 1 ||
+               d->st.topology != D3D10_PRIMITIVE_TOPOLOGY_POINTLIST)) {
+        if (!d->disabled_gs_logged++) R10_LOG("unsupported geometry shader draw %016llx", (unsigned long long)gs->hash);
+        return;
+    }
     if (d->st.ps.shader && !d->st.ps.shader->lib) return;
     r10_draw dr;
     dr.indexed = indexed;

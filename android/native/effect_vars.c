@@ -9,6 +9,7 @@
  * Not reproduced: other dead stack slots, the engine's fld/fstp quieting of signalling NaNs, ecx, edx and flags at return.
  * An effect that is not loaded, an unknown variable type or a table index outside its table goes to the lifted body. */
 #include "native_rt.h"
+#include <arm_neon.h>
 #include <string.h>
 
 extern void sub_00406FA0__lifted(void);
@@ -59,7 +60,8 @@ static inline void call(void (*f)(void)) { push(RECOMP_RETADDR); f(); }
 typedef struct { void *var; uint32_t object; uint32_t type; } binding;
 typedef struct {
     uint32_t effect, epoch, list, count;
-    uint8_t known, splits, ramp;
+    uint8_t known, splits, ramp, n_changed;
+    uint8_t changed[MAX_VARS];
     binding var[MAX_VARS];
 } program;
 static program programs[512];
@@ -68,7 +70,7 @@ static unsigned checks, stale;
 static int build(program *p, uint32_t effect, uint32_t list, uint32_t count)
 {
     p->effect = effect; p->epoch = r10_effect_epoch; p->list = list; p->count = count;
-    p->known = p->splits = p->ramp = 0;
+    p->known = p->splits = p->ramp = p->n_changed = 0;
     if (count > MAX_VARS) return 0;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t object = MEM32(list + 4 * i);
@@ -76,7 +78,11 @@ static int build(program *p, uint32_t effect, uint32_t list, uint32_t count)
         uint32_t type = MEM32(object + 4);
         void *var = r10_effect_var(MEM32(object + 16));
         if (type > 0x58u || !var) return 0;
+        /* Preselect slots, never the values. bind_changed must still read
+         * the live flags and make the calls in the effect's original order. */
+        int per_mesh = type == 0x0D || (type >= 0x18 && type <= 0x24) || (type >= 0x27 && type <= 0x29);
         p->var[i] = (binding){ var, object, type };
+        if (per_mesh || (type >= 0x3C && type <= 0x4F)) p->changed[p->n_changed++] = (uint8_t)i;
         if (type == 0x0B || type == 0x0C) p->splits = 1;
         if (type == 0x3D || type == 0x3E) p->ramp = 1;
     }
@@ -456,23 +462,26 @@ void sub_00406FA0(void)
 /* ---- 477430 (effect, r, g, b, a): the previous mesh's values are 460 bytes at 8826B78 */
 static inline int same2(uint32_t a, uint32_t b) { return f32(a) == f32(b) && f32(a + 4) == f32(b + 4); }
 static inline int same3(uint32_t a, uint32_t b) { return same2(a, b) && f32(a + 8) == f32(b + 8); }
-static inline int same4(uint32_t a, uint32_t b) { return same2(a, b) && same2(a + 8, b + 8); }
+static inline int same4(uint32_t a, uint32_t b)
+{
+    /* Numeric equality preserves signed zero and treats NaNs as changed. */
+    return vminvq_u32(vceqq_f32(vld1q_f32((const float *)GPTR(a)), vld1q_f32((const float *)GPTR(b)))) != 0;
+}
 
 static void bind_changed(program *p, uint32_t args)
 {
-    for (uint32_t i = 0; i < p->count; ++i) {
-        const binding *b = &p->var[i];
-        if (b->type < 0x0Du || b->type > 0x4Fu) continue;
+    for (uint32_t i = 0; i < p->n_changed; ++i) {
+        const binding *b = &p->var[p->changed[i]];
         switch (b->type) {
         case 0x0D: case 0x22: if (!same4(0x08826C90u, 0x08826AC0u)) colour(b, args); break;
         case 0x18: if (!same4(0x08826CA0u, 0x08826AD0u)) vec(b, 0x08826AD0u); break;
-        case 0x1A: if (!same2(0x08826C70u, 0x08826AA0u) || !same2(0x08826C78u, 0x08826AA8u)) vec(b, 0x08826AA0u); break;
+        case 0x1A: if (!same4(0x08826C70u, 0x08826AA0u)) vec(b, 0x08826AA0u); break;
         case 0x1B: if (memcmp(GPTR(0x08826C44u), GPTR(0x08826A74u), 16)) vec(b, 0x08826A74u); break;
-        case 0x1C: if (!same2(0x08826C80u, 0x08826AB0u) || !same2(0x08826C88u, 0x08826AB8u)) vec(b, 0x08826AB0u); break;
+        case 0x1C: if (!same4(0x08826C80u, 0x08826AB0u)) vec(b, 0x08826AB0u); break;
         case 0x1D: if (!same3(0x08826C64u, 0x08826A94u)) turned(b, WORLD, 0x08826A94u, 0.0f); break;
         case 0x1E: if (!same3(0x08826C58u, 0x08826A88u)) turned(b, WORLD, 0x08826A88u, f32(0x08826A84u)); break;
         case 0x1F: if (!same2(0x08826CD0u, 0x08826B00u)) vec4(b, f32(0x08826B00u), f32(0x08826B04u), f32(0x08826AB8u), f32(0x08826ABCu)); break;
-        case 0x20: if (!same2(0x08826CD8u, 0x08826B08u) || !same2(0x08826CE0u, 0x08826B10u)) vec(b, 0x08826B08u); break;
+        case 0x20: if (!same4(0x08826CD8u, 0x08826B08u)) vec(b, 0x08826B08u); break;
         case 0x21: if (!same2(0x08826CF0u, 0x08826B20u)) vec4(b, f32(0x08826B20u), f32(0x08826B24u), 0.0f, 0.0f); break;
         case 0x23:
             if (f32(0x08826AFCu) != f32(0x08826CCCu) || f32(0x08826AECu) != f32(0x08826CBCu) || f32(0x08826AF4u) != f32(0x08826CC4u) || f32(0x08826AF8u) != f32(0x08826CC8u))

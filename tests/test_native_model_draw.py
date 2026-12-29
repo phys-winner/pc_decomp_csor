@@ -132,9 +132,10 @@ int main(int argc, char **argv)
         if (n % 16 == 0) scenery();
         scene();
         uint32_t S = 0x2F0000, need = below(4) ? 1u << below(3) : below(2) ? 0 : 0x41, avoid = below(2) ? 0 : 1u << below(8);
-        if (cost) {     /* a plain world pass: 12 batches, about every third one belongs to it */
+        int variants = cost && (n & 1);
+        if (cost) {     /* a plain world pass and a pass resolving the materials through their variant lists */
             MEM32(0x6BAFD0) = 1; MEM32(MODEL + 8) = 12; MEM32(0x6DCAE4) = MEM32(0x6DCAE8) = MEM32(0x6DCAF0) = 0; *(float *)ADDR(0x87E1998 + 12) = -1; MEM32(0x6DC99C) = 0; MEM32(0x1BB2084) = 0; need = 2; avoid = 0; MEM32(0x1F81010) = 0;
-            for (uint32_t m = 0; m < MATS; ++m) { MEM32(MAT + 716 * m + 0x298) = m % 3 ? 1 : 2; MEM32(MAT + 716 * m + 0x2A4) = 0; }
+            for (uint32_t m = 0; m < MATS; ++m) { MEM32(MAT + 716 * m + 0x298) = m % 3 ? 1 : 2; MEM32(MAT + 716 * m + 0x2A4) = variants ? ~0u : 0; }
             for (uint32_t i = 0; i < 12; ++i) MEM32(BATCH + 108 * i + 0x60) = 0;
         }
         MEM32(S) = 0xDEAD0000u; MEM32(S + 4) = MODEL; MEM32(S + 8) = COLOUR; MEM32(S + 12) = need; MEM32(S + 16) = avoid;
@@ -144,7 +145,11 @@ int main(int argc, char **argv)
         uint64_t traces[2]; unsigned made[2]; uint32_t last[2];
         for (int set = 0; set < 2; ++set) {
             copy(before, 1); *loaded = was_loaded; nc_load(&in); trace = 0; calls_made = 0; last_call = 0; run_no = set;
-            if (set) { BEGIN(1); sub_00405628(); END(1); } else { BEGIN(0); sub_00405628__lifted(); END(0); }
+            if (variants) {
+                if (set) { BEGIN(3); sub_00405628(); END(3); } else { BEGIN(2); sub_00405628__lifted(); END(2); }
+            } else {
+                if (set) { BEGIN(1); sub_00405628(); END(1); } else { BEGIN(0); sub_00405628__lifted(); END(0); }
+            }
             nc_save(&out[set]); set_loaded[set] = *loaded; traces[set] = trace; made[set] = calls_made; last[set] = last_call;
             if (!set) copy(after, 0);
         }
@@ -165,6 +170,6 @@ int main(int argc, char **argv)
 """
 
 if __name__ == "__main__":
-    native_case.run("model_draw", HARNESS, ["sub_00405628"], ["model_draw.c"], ["model of 12 batches, 4 in the pass"], cases=30000, seeds=6,
+    native_case.run("model_draw", HARNESS, ["sub_00405628"], ["model_draw.c"], ["model of 12 batches, 4 in the pass", "12 batches with material variants"], cases=30000, seeds=6,
                     plain=["sub_" + x for x in ("0040BBC2 0040B5CD 00403689 0040B2D5 0040B177 00402EF5 0040A853 0040A6EB 00406564 004063ED 00405E70 00405DD0 "
                                                 "0040501A 00403715 00403413 00402ADB 004013AC").split()])

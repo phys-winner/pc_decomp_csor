@@ -74,6 +74,18 @@ MATH int nearest_corner(const float *box, const float *from, float *distance)
     if (!normalise(vsubq_f32(vmulq_n_f32(vaddq_f32(high, low), 0.5f), point), &to)) return 0;
     low = vsubq_f32(low, point);
     high = vsubq_f32(high, point);
+    /* With finite inputs the rounded sums stay monotone in each term. Choose
+     * each coordinate independently, then do one dot product in the original
+     * order. A tie at zero can have either sign, so keep the full traversal
+     * for that case and for non-finite offsets. */
+    if (vmaxvq_f32(vmaxq_f32(vabsq_f32(low), vabsq_f32(high))) <= 3.4028234663852886e38f) {
+        float32x4_t corner = vbslq_f32(vcgeq_f32(to, vdupq_n_f32(0)), vminq_f32(low, high), vmaxq_f32(low, high));
+        float d = dot_xyz(corner, to);
+        if (d != 0.0f) {
+            *distance = d > 3.4028234663852886e38f ? 3.4028234663852886e38f : d;
+            return 1;
+        }
+    }
     float64x2_t tx = vdupq_n_f64((double)vgetq_lane_f32(to, 0)), ty = vdupq_n_f64((double)vgetq_lane_f32(to, 1)), tz = vdupq_n_f64((double)vgetq_lane_f32(to, 2));
     float64x2_t x = vmulq_f64(vcvt_f64_f32(vzip1_f32(vget_low_f32(low), vget_low_f32(high))), tx);
     float64x2_t y = vmulq_f64(vcvt_f64_f32(vzip2_f32(vget_low_f32(low), vget_low_f32(high))), ty);

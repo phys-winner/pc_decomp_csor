@@ -8,9 +8,12 @@
 #include "cryo_input_mode.h"
 #include "cryo_weapon_slots.h"
 #include "cryo_bindings.h"
+#include "cryo_port_options.h"
 #include "cryo_aspect.h"
 #include "cryo_canvas.h"
 #include "gyro_camera.h"
+#include "cryo_aim_assist.h"
+#include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
 #ifdef UT3_ANDROID_APP
@@ -33,6 +36,9 @@ static uint8_t physical_buttons[8], touch_buttons[8], touch_button_ledger[8];
  * gameplay (the game hides the Windows cursor even on its main menu).
  * cryo_menu_delay preserves the existing two-poll menu click delivery. */
 static int cryo_mode;
+static cryo_aim_target_t aim_target; /* last rendered frame, under input_lock */
+static uint64_t aim_swipe_at;
+static float aim_swipe_distance;
 static int cryo_menu_delay;
 /* UI intent may be released before its ordered DOWN reaches the guest. */
 static uint8_t ui_mouse_buttons[8];
@@ -143,6 +149,8 @@ static void touch_observe_game(void);
 static void weapon_sample_script(void);
 /* A real right button, LT, R3 or D-pad up was down since void_input_touch_weapons() was last asked. */
 static int physical_aim_seen;
+static uint32_t pad_rumble;
+static uint64_t pad_rumble_until, pad_fire_until;
 static void cryo_observe_input_mode(void);
 static void touch_reset_locked(void);
 static int touch_releasing;
@@ -352,6 +360,8 @@ uint32_t void_vk_to_dik(uint32_t vk)
     case 0x0C: return 0x9C;   /* NUM_ENTER (private VK, distinct from RETURN) */
     case 0x7A: return 0x57;   /* F11 */
     case 0x7B: return 0x58;   /* F12 */
+    case 0x7C: return 0x64;   /* F13 (mouse Back) */
+    case 0x7D: return 0x65;   /* F14 (mouse Forward) */
     case 0x1B: return 0x01;   /* ESCAPE */
     case 0x0D: return 0x1C;   /* RETURN */
     case 0x20: return 0x39;   /* SPACE */
@@ -606,8 +616,8 @@ static void mouse_button_state_locked(int button, int down)
 {
     mouse_buttons[button] = down ? 0x80 : 0;
     if (down) (touch_dispatch ? touch_mouse_latched : mouse_latched)[button] = 0x80;
-    static const uint8_t vks[3] = { 0x01, 0x02, 0x04 };
-    if (button < 3) vk_down[vks[button]] = (uint8_t)(down != 0);
+    static const uint8_t vks[5] = { 0x01, 0x02, 0x04, 0x05, 0x06 };
+    if (button < 5) vk_down[vks[button]] = (uint8_t)(down != 0);
     ring_push(&mouse_ring, 12u + (uint32_t)button, down ? 0x80u : 0u);
 }
 
@@ -660,6 +670,18 @@ static int phys_mask;
 static int phys_have_last;
 static float phys_last_x, phys_last_y, phys_rem_x, phys_rem_y, phys_rem_w;
 
+/* The PC key table only knows three mouse buttons. Also offer the side
+ * buttons as assignable keys, including to a binding awaiting its next press. */
+static void physical_button_changes(int changed, int mask)
+{
+    for (int b = 0; b < 5; ++b) {
+        if (!(changed & (1 << b))) continue;
+        int down = (mask >> b) & 1;
+        void_input_mouse_button(b, down);
+        if (b >= 3) void_input_key(0x7C + b - 3, down);
+    }
+}
+
 int void_input_physical_mouse(int source, int action, int buttons, float rel_x, float rel_y,
                               float x, float y, float vscroll, int pointer_ui)
 {
@@ -670,8 +692,7 @@ int void_input_physical_mouse(int source, int action, int buttons, float rel_x, 
         phys_have_last = 0;
         phys_last_x = phys_last_y = phys_rem_x = phys_rem_y = phys_rem_w = 0;
         pthread_mutex_unlock(&input_lock);
-        for (int b = 0; b < 3; ++b)
-            if (changed & (1 << b)) void_input_mouse_button(b, 0);
+        physical_button_changes(changed, 0);
         return 0;
     }
     if (!isfinite(rel_x) || !isfinite(rel_y) || !isfinite(x) || !isfinite(y) || !isfinite(vscroll)) return 0;
@@ -682,7 +703,7 @@ int void_input_physical_mouse(int source, int action, int buttons, float rel_x, 
     if (!mouse && !relative_source) return 0;
 
     int clear = action == PHYS_ACTION_UP || action == PHYS_ACTION_CANCEL || action == PHYS_ACTION_HOVER_EXIT;
-    int new_mask = clear ? 0 : (buttons & 7);
+    int new_mask = clear ? 0 : (buttons & 31);
     int axes = !relative_source && (rel_x != 0.f || rel_y != 0.f);
     /* A captured relative sample is a few hundred counts. A full-screen
      * coordinate that arrives with the relative bit is not a look delta. */
@@ -747,8 +768,7 @@ int void_input_physical_mouse(int source, int action, int buttons, float rel_x, 
     pthread_mutex_unlock(&input_lock);
     if (physical_activity) void_input_cursor_source(0);
     if (ix || iy) void_input_mouse_move(ix, iy);
-    for (int b = 0; b < 3; ++b)
-        if (changed & (1 << b)) void_input_mouse_button(b, (new_mask >> b) & 1);
+    physical_button_changes(changed, new_mask);
     if (notches != 0.f) void_input_mouse_wheel((int)notches * 120);
     return 1;
 }
@@ -1266,6 +1286,8 @@ static void touch_remove_events_locked(ring_t *ring)
 
 static void touch_reset_locked(void)
 {
+    aim_target.stamp = aim_swipe_at = 0;
+    aim_swipe_distance = 0.f;
     __atomic_add_fetch(&touch_epoch, 1, __ATOMIC_RELEASE);
     touch_dispatch = (int)touch_epoch;
     ui_waiting=0;ui_logical_context=0;ui_ack_valid=0;ui_button_waiting=0;
@@ -1465,6 +1487,22 @@ static void bindings_sample(const char *names, const void *values, uint32_t valu
     void_log("[bind] %s zoom_as_use=%d%s", now.known ? "from the game" : "not found, own set", now.zoom_as_use, line);
 }
 
+/* The PC game issues no XInput vibration. A smaller magazine on the same
+ * firearm confirms the pad fired; pulling RT on empty gives no kick. */
+static void pad_recoil(uint64_t now, uint32_t selection, uint32_t ammo)
+{
+    uint32_t before = __atomic_load_n(&weapon_ammo_state, __ATOMIC_RELAXED);
+    uint32_t previous = __atomic_load_n(&weapon_selection, __ATOMIC_RELAXED);
+    if (!ammo || !before || ((selection ^ previous) & (63u << 10)) ||
+        (ammo & 511u) >= (before & 511u)) return;
+    pthread_mutex_lock(&input_lock);
+    if (now < pad_fire_until && (touch_cursor_context & 3u) == 2u) {
+        pad_rumble = UINT32_C(0x38008000);
+        pad_rumble_until = now + UINT64_C(80000000);
+    }
+    pthread_mutex_unlock(&input_lock);
+}
+
 /* Called only by the VM-owned pump; the script table is rebuilt with each level. */
 static void weapon_sample_script(void)
 {
@@ -1496,6 +1534,7 @@ static void weapon_sample_script(void)
     }
     __atomic_store_n(&weapon_use_shown,cryo_use_step(&use_hold,in_level,usable),__ATOMIC_RELEASE);
     __atomic_store_n(&weapon_aim_state,aim,__ATOMIC_RELEASE);
+    pad_recoil(now, selection, ammo_state);
     __atomic_store_n(&weapon_ammo_state,ammo_state,__ATOMIC_RELEASE);
     weapon_publish(selection,types);
 }
@@ -1540,6 +1579,7 @@ static void cryo_publish_mode_locked(int mode)
     uint64_t previous = __atomic_load_n(&touch_cursor_context, __ATOMIC_RELAXED);
     cryo_mode = mode;
     if ((int)(previous & 3u) == mode) return;
+    pad_fire_until = pad_rumble_until = 0;
     touch_reset_locked();
     __atomic_store_n(&touch_cursor_context, (((previous >> 2) + 1) << 2) | (uint64_t)mode, __ATOMIC_RELEASE);
 }
@@ -1643,12 +1683,80 @@ static void cryo_observe_input_mode(void)
     pthread_mutex_unlock(&input_lock);
 }
 
+/* Called on the VM owner at Present. Never follow guest pointers from a
+ * touch callback or pad poll. See draw_lists.c for the body descriptor. */
+static cryo_aim_target_t aim_frame(cryo_input_signals s)
+{
+    cryo_aim_target_t best = {0};
+    static int movie = -1, health = -1, scope = -1, reverse = -1;
+    if (s.loaded != 1 || s.initialized != 1 || s.menu != 0 || s.pointer != 0 ||
+        !void_vm_readable(0x08782c24u, 12) || !void_vm_readable(0x6d69e0u, 184) ||
+        !void_vm_readable(0x6de220u, 56)) return best;
+    const char *names = (const char *)ADDR(0x087C1998u);
+    uint32_t count = MEM32(0x087E5998u);
+    movie = cryo_input_variable_index(names, count, "movie_mode", movie);
+    health = cryo_input_variable_index(names, count, "health", health);
+    if (movie < 0 || health < 0 || MEMF(0x087E1998u+4u*movie) != 0.f ||
+        !(MEMF(0x087E1998u+4u*health) > 0.f)) return best;
+    uint32_t models = MEM32(0x08782c24u), size = MEM32(0x08782c2cu);
+    if (!models || !size || size > 65536) return best;
+    uint64_t now = void_monotonic_ns();
+    scope = cryo_input_variable_index(names, count, "zoom_power", scope);
+    float eye[3], axes[9], zoom = scope < 0 ? 1.f : MEMF(0x087E1998u+4u*scope);
+    memcpy(eye, (const void *)ADDR(0x6d69e0u), sizeof eye);
+    memcpy(axes, (const void *)ADDR(0x6d6a74u), sizeof axes);
+    /* The main scene's opaque and transparent bodies after visibility culling.
+     * Ignore the shadow lists, scenery, and invalid or unloaded records. */
+    for (uint32_t list=0x6de220u; list<=0x6de23cu; list+=28) {
+        uint32_t p = MEM32(list+12), n = MEM32(list+20);
+        if (!p || n > 16384 || !void_vm_readable(p, n*264)) continue;
+        for (uint32_t i=0; i<n; ++i, p+=264) {
+            uint32_t index = MEM32(p+100);
+            if (index >= size || index > (UINT32_MAX-models)/0x1f8cu) continue;
+            uint32_t actor = models + index*0x1f8cu;
+            if (!void_vm_readable(actor, 0xEEC)) continue;
+            uint32_t type = MEM32(actor+0x164), state = MEM32(actor+0xc6c);
+            if (!cryo_aim_enemy(type, state, MEMF(actor+16))) continue;
+            float box[6];
+            memcpy(box, (const void *)ADDR(actor+0xed4), sizeof box);
+            cryo_aim_consider(&best, now, eye, axes, zoom, box);
+        }
+    }
+    if (best.stamp) {
+        /* sub_463470 divides mouse X/Y by the current projections after
+         * applying c.mousereverse to Y. Sample these on the guest thread. */
+        float px = MEMF(0x6d6a6cu), py = MEMF(0x6d6a68u);
+        if (!(px > 0.f && py > 0.f) || !isfinite(px / py)) return (cryo_aim_target_t){0};
+        reverse = cryo_input_variable_index(names, count, "c.mousereverse", reverse);
+        int inverted = reverse >= 0 && MEMF(0x087E1998u+4u*reverse) != 0.f;
+        best.pitch_per_yaw = inverted ? -px / py : px / py;
+    }
+    return best;
+}
+
+static float aim_gain_locked(uint64_t now, float dx, float dy, float effort)
+{
+    if (!aim_target.stamp || (touch_cursor_context & 3u) != 2u || use_wanted() ||
+        (__atomic_load_n(&weapon_aim_state, __ATOMIC_ACQUIRE) & 10u) ||
+        !cryo_port_option(CRYO_OPTION_AIM_ASSIST)) return 1.f;
+    return cryo_aim_gain(aim_target, now, dx, dy * aim_target.pitch_per_yaw, effort);
+}
+
 /* DXGI Present runs synchronously on the guest thread on both backends. */
 void void_cryo_loadstat_present(void)
 {
-    if (!__atomic_load_n(&cryo_ls_enabled, __ATOMIC_RELAXED) ||
-        !void_machine_is_owned || !void_machine_is_owned()) return;
+    int stats = __atomic_load_n(&cryo_ls_enabled, __ATOMIC_RELAXED);
+    int assist = cryo_port_option(CRYO_OPTION_AIM_ASSIST) != 0;
+    if ((!stats && !assist) || !void_machine_is_owned || !void_machine_is_owned()) return;
     cryo_input_signals s = cryo_loadstat_signals();
+    if (assist) {
+        uint64_t context = __atomic_load_n(&touch_cursor_context, __ATOMIC_ACQUIRE);
+        cryo_aim_target_t sample = (context & 3u) == 2u ? aim_frame(s) : (cryo_aim_target_t){0};
+        pthread_mutex_lock(&input_lock);
+        if (context == touch_cursor_context) aim_target = sample;
+        pthread_mutex_unlock(&input_lock);
+    }
+    if (!stats) return;
     cryo_ls_observe(s.loaded, s.initialized, s.menu, s.pointer);
     cryo_ls_present(s.loaded, s.initialized, s.menu, s.pointer);
 }
@@ -1683,7 +1791,7 @@ int void_cryo_ui_point(float nx, float ny, float ui_w, float ui_h, float *out_x,
 /* Retained for the renderer ABI; geometry is not an input context. */
 void void_cryo_note_draws(unsigned draws) { (void)draws; }
 
-static int touch_submit(float x, float y, float dx, float dy, uint32_t held, uint64_t expected_context)
+static int touch_submit(float x, float y, float dx, float dy, uint32_t held, uint64_t expected_context, int gyro)
 {
 #ifdef RECOMP_TRACE
     if (((touch_held ^ held) & (1u << 25)) != 0)
@@ -1756,6 +1864,17 @@ static int touch_submit(float x, float y, float dx, float dy, uint32_t held, uin
     touch_connected = connected; touch_stick_x = sx; touch_stick_y = sy;
     touch_move_x = x; touch_move_y = y;
     touch_move_keys_locked(x, y);
+    if (!gyro && aim_target.stamp && (dx || dy)) {
+        /* Android may split a flick into dozens of tiny motion events.
+         * Count recent travel (about 25 ms), not just this callback. */
+        uint64_t elapsed = touch_active_ns - aim_swipe_at;
+        aim_swipe_at = touch_active_ns;
+        float keep = elapsed >= 50000000 ? 0.f : 1.f / (1.f + elapsed / 25000000.f);
+        aim_swipe_distance = fminf(60.f, keep * aim_swipe_distance + hypotf(dx, dy));
+        float gain = aim_gain_locked(touch_active_ns, dx, dy, aim_swipe_distance / 24.f);
+        dx *= gain;
+        dy *= gain;
+    }
     float rx = dx * MOUSE_SUBCOUNTS + touch_remainder_x, ry = dy * MOUSE_SUBCOUNTS + touch_remainder_y;
     int32_t look_x = (int32_t)rx, look_y = (int32_t)ry;
     touch_remainder_x = rx - (float)look_x; touch_remainder_y = ry - (float)look_y;
@@ -1773,7 +1892,7 @@ static int touch_submit(float x, float y, float dx, float dy, uint32_t held, uin
 
 void void_input_touch(float x, float y, float dx, float dy, uint32_t held)
 {
-    (void)touch_submit(x, y, dx, dy, held, UINT64_MAX);
+    (void)touch_submit(x, y, dx, dy, held, UINT64_MAX, 0);
 }
 
 /* Quick-pick direction, up and right positive. Accepted only while the picker
@@ -1830,22 +1949,17 @@ static void touch_look_steer(float x, float y, const float steer[3], uint32_t fl
     *out_x = touch_axis(-steering); *out_y = touch_axis(throttle);
 }
 
-/* A physical gamepad (GameActivity.nativeGamepad) is the original XInput
- * controller 0 in every context the original UpdateInput 10DA2EA0 polls:
- * gameplay uses the User.ini XENON_* bindings, every *UIActive context its own
- * (UIHighlight*, AcceptOrSelect, CancelOrExit), so menus need no arrow keys.
- * A press made and released between two polls still shows in the next one;
- * a trigger keeps its peak until the poll that reports it. */
+/* GameActivity.nativeGamepad sends the physical controls in XInput units. */
 static int pad_present;
 static uint16_t pad_buttons, pad_pressed;
 static uint8_t pad_left_trigger, pad_right_trigger, pad_left_peak, pad_right_peak;
 static int16_t pad_lx, pad_ly, pad_rx, pad_ry;
 /* Last use of the pad; the PC mouse and PC prompts follow the later of it and touch_active_ns. */
 static uint64_t pad_active_ns;
-static uint32_t pad_rumble;
-static uint64_t pad_rumble_ns;
 static unsigned pad_state_logs, pad_shown_logs;
 static uint64_t pad_look_ns;
+static float pad_fraction_x, pad_fraction_y;
+static uint64_t pad_load_since, pad_load_context;
 static uint16_t pad_wheel_buttons;
 
 /* Cryostasis never opens a DirectInput joystick, and it does not import
@@ -1867,9 +1981,24 @@ static uint16_t pad_context_locked(void)
     if (menu != pad_in_menu) {
         pad_in_menu = menu;
         pad_stale = pad_buttons & 0x3000;
+        pad_look_ns = 0;
+        pad_fraction_x = pad_fraction_y = 0.f;
+        pad_load_since = 0;
     }
     pad_stale &= pad_buttons;
     return (uint16_t)(pad_buttons & ~pad_stale);
+}
+
+/* Holding D-pad Down alone for a second loads once. A menu transition,
+ * disconnect or another button cancels it. Only the matching device poll
+ * consumes it: the player may bind quick load to a key, button or wheel. */
+static uint8_t pad_take_load_locked(int mouse)
+{
+    if (!pad_load_since || pad_load_context != touch_cursor_context) return 0;
+    uint8_t code = bindings_locked()->code[CRYO_ACT_QLOAD];
+    if ((code >= CRYO_KEY_LMB) != mouse || void_monotonic_ns() - pad_load_since < UINT64_C(1000000000)) return 0;
+    pad_load_since = 0;
+    return code;
 }
 
 /* What the gamepad holds down, in the player's own keys; 0 for a control at rest. */
@@ -1879,6 +2008,10 @@ static void pad_codes_locked(uint16_t live, uint8_t codes[PAD_CODES])
 {
     const int dead = 9000;
     const cryo_bindings *bound = bindings_locked();
+    /* The weapon sampler runs every 100 ms. Remember a shot even if RT
+     * was released between its two observations. */
+    if (pad_right_trigger > 90 && (touch_cursor_context & 3u) == 2u)
+        pad_fire_until = void_monotonic_ns() + UINT64_C(250000000);
     const struct { int on, action; } map[PAD_CODES - 1] = {
         {pad_ly > dead, CRYO_ACT_FORWARD}, {pad_ly < -dead, CRYO_ACT_BACKWARD},
         {pad_lx < -dead, CRYO_ACT_LEFT}, {pad_lx > dead, CRYO_ACT_RIGHT},
@@ -1918,6 +2051,26 @@ static void pad_apply_keys_locked(uint8_t keys[256])
     pad_codes_locked(pad_buttons, codes);
     for (int i = 0; i < PAD_CODES; ++i)
         if (cryo_key_dik(codes[i])) pad_press(keys, cryo_key_dik(codes[i]));
+    uint8_t load = cryo_key_dik(pad_take_load_locked(0));
+    if (load) pad_press(keys, load);
+}
+
+/* Keep fine motion near the dead zone and accumulate sub-count steps across
+ * polls. The game applies its own mouse speed and zoom to the result. */
+static float pad_look_rate(float axis, float maximum)
+{
+    return axis * (0.4f + 0.6f * fabsf(axis)) * maximum;
+}
+
+static int32_t pad_look_step(float rate, float scale, float *fraction)
+{
+    if (!rate) { *fraction = 0.f; return 0; }
+    float step = rate * scale + *fraction;
+    int32_t delta = (int32_t)lrintf(step);
+    /* sub_45E420 adds the immediate mouse state after sub_45E220 has
+     * filtered joystick axes. No joystick dead band on these counts. */
+    *fraction = step - (float)delta;
+    return delta;
 }
 
 static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_t buttons[8])
@@ -1938,19 +2091,25 @@ static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_
     pad_codes_locked(live, codes);
     for (int i = 0; i < PAD_CODES; ++i)
         if (codes[i] >= CRYO_KEY_LMB && codes[i] <= CRYO_KEY_MMB) buttons[codes[i] - CRYO_KEY_LMB] |= 0x80;
+    uint8_t load = pad_take_load_locked(1);
+    if (load == CRYO_KEY_WHEEL_UP) *dz += 120;
+    else if (load == CRYO_KEY_WHEEL_DOWN) *dz -= 120;
+    else if (load >= CRYO_KEY_LMB && load <= CRYO_KEY_MMB) buttons[load - CRYO_KEY_LMB] |= 0x80;
     if (((touch_cursor_context & 3u) == 2u && live & 0x0081) || pad_left_trigger > 90)
         __atomic_store_n(&physical_aim_seen, 1, __ATOMIC_RELEASE);
     if (pad_look_ns != 0) {
         uint64_t dt = now - pad_look_ns;
-        if (dt > UINT64_C(50000000)) dt = UINT64_C(50000000);
+        /* Permit slow frames in play, but never replay time lost to a long stall. */
+        uint64_t max_dt = menu ? UINT64_C(50000000) : UINT64_C(125000000);
+        if (dt > max_dt) dt = max_dt;
         seconds = (float)dt / 1000000000.0f;
         rx = (float)pad_rx / 32767.0f;
         ry = (float)pad_ry / 32767.0f;
         if (fabsf(rx) < 0.18f) rx = 0; else rx = copysignf((fabsf(rx) - 0.18f) / 0.82f, rx);
         if (fabsf(ry) < 0.18f) ry = 0; else ry = copysignf((fabsf(ry) - 0.18f) / 0.82f, ry);
-        *dx += (int32_t)lrintf(rx * 520.0f * seconds);
-        *dy += (int32_t)lrintf(-ry * 400.0f * seconds);
         if (menu) {
+            *dx += (int32_t)lrintf(rx * 520.0f * seconds);
+            *dy += (int32_t)lrintf(-ry * 400.0f * seconds);
             float lx = (float)pad_lx / 32767.0f, ly = (float)pad_ly / 32767.0f;
             if (fabsf(lx) < 0.25f) lx = 0;
             if (fabsf(ly) < 0.25f) ly = 0;
@@ -1958,6 +2117,15 @@ static void pad_apply_mouse_locked(int32_t *dx, int32_t *dy, int32_t *dz, uint8_
             ly = -ly * fabsf(ly) * 520.0f + ((pad_buttons & 0x0002) ? 180.0f : 0.0f) - ((pad_buttons & 0x0001) ? 180.0f : 0.0f);
             *dx += (int32_t)lrintf(lx * seconds);
             *dy += (int32_t)lrintf(ly * seconds);
+        } else {
+            /* About 189/165 degrees per second at the reference hip projection
+             * and c.mousespeed 1.2 (gyro_camera.h), before the stick slider. */
+            float scale = seconds * (cryo_port_option(CRYO_OPTION_GAMEPAD_SPEED) * 0.01f);
+            float vx = pad_look_rate(rx, 1440.f), vy = pad_look_rate(-ry, 560.f);
+            if (aim_target.stamp && (rx || ry))
+                scale *= aim_gain_locked(now, vx, vy, hypotf(rx, ry) / .85f);
+            *dx += pad_look_step(vx, scale, &pad_fraction_x);
+            *dy += pad_look_step(vy, scale, &pad_fraction_y);
         }
     }
     pad_look_ns = now;
@@ -2004,6 +2172,15 @@ static __attribute__((unused)) int pad_set(int present, uint32_t buttons, uint32
             abs(rx) > 8689 || abs(ry) > 8689) pad_active_ns = void_monotonic_ns();
     } else {
         pad_pressed = 0; pad_left_peak = pad_right_peak = 0; pad_active_ns = 0; pad_aim_code = 0;
+        pad_fire_until = pad_rumble_until = 0;
+        pad_look_ns = 0;
+        pad_fraction_x = pad_fraction_y = 0.f;
+        pad_wheel_buttons = 0;
+    }
+    if (buttons != 0x0002 || left_trigger > 90 || right_trigger > 90) pad_load_since = 0;
+    else if (!(pad_buttons & 0x0002) && (touch_cursor_context & 3u) == 2u) {
+        pad_load_since = void_monotonic_ns();
+        pad_load_context = touch_cursor_context;
     }
     /* A failed poll clears the gate 111299F0 (10DA333B); only WndProc case
      * WM_DEVICECHANGE (10DA290F) sets it again, as Windows does on arrival. */
@@ -2028,18 +2205,25 @@ static __attribute__((unused)) int pad_set(int present, uint32_t buttons, uint32
     return 1;
 }
 
-/* XINPUT_VIBRATION of controller 0 (original rumble update 10A3ECD0, every
- * tick while UseController is set; stop 10A3F600). Java polls it. */
+/* XINPUT_VIBRATION of controller 0. */
 void void_input_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
 {
     static int logged;
     if (index) return;
     pthread_mutex_lock(&input_lock);
     pad_rumble = (uint32_t)left << 16 | right;
-    pad_rumble_ns = void_monotonic_ns();
+    pad_rumble_until = void_monotonic_ns() + UINT64_C(250000000);
     int first = (left || right) && !logged++;
     pthread_mutex_unlock(&input_lock);
     if (first) void_log("[pad] first rumble: motors %u/%u", left, right);
+}
+
+static __attribute__((unused)) uint32_t pad_current_rumble(void)
+{
+    pthread_mutex_lock(&input_lock);
+    uint32_t motors = pad_present && void_monotonic_ns() < pad_rumble_until ? pad_rumble : 0;
+    pthread_mutex_unlock(&input_lock);
+    return motors;
 }
 
 /* Original UpdateInput suppresses its PC mouse when UseController is set.
@@ -2224,7 +2408,13 @@ JNIEXPORT jboolean JNICALL Java_org_cryostasis_port_GameActivity_nativeTouch(JNI
     jfloat x, jfloat y, jfloat dx, jfloat dy, jint held, jlong context)
 {
     (void)env; (void)cls;
-    return touch_submit(x, y, dx, dy, (uint32_t)held, (uint64_t)context) ? JNI_TRUE : JNI_FALSE;
+    return touch_submit(x, y, dx, dy, (uint32_t)held, (uint64_t)context, 0) ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL Java_org_cryostasis_port_GameActivity_nativeGyroTouch(JNIEnv *env, jclass cls,
+    jfloat x, jfloat y, jfloat dx, jfloat dy, jint held, jlong context)
+{
+    (void)env; (void)cls;
+    return touch_submit(x, y, dx, dy, (uint32_t)held, (uint64_t)context, 1) ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT jboolean JNICALL Java_org_cryostasis_port_GameActivity_nativeTouchStick(JNIEnv *env, jclass cls,
     jfloat x, jfloat y, jlong context)
@@ -2251,15 +2441,11 @@ JNIEXPORT jboolean JNICALL Java_org_cryostasis_port_GameActivity_nativeGamepad(J
     return pad_set(present != JNI_FALSE, (uint32_t)buttons, (uint32_t)left_trigger, (uint32_t)right_trigger,
                    lx, ly, rx, ry) ? JNI_TRUE : JNI_FALSE;
 }
-/* The game's latest rumble for controller 0: left (strong) motor in the high 16 bits, right in the low;
- * zero when the original manager stopped sending it (a menu, a load, UseController off). */
+/* Left (strong) motor in the high 16 bits, right in the low. */
 JNIEXPORT jint JNICALL Java_org_cryostasis_port_GameActivity_nativeRumble(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
-    pthread_mutex_lock(&input_lock);
-    uint32_t motors = pad_present && void_monotonic_ns() - pad_rumble_ns < UINT64_C(250000000) ? pad_rumble : 0;
-    pthread_mutex_unlock(&input_lock);
-    return (jint)motors;
+    return (jint)pad_current_rumble();
 }
 JNIEXPORT void JNICALL Java_org_cryostasis_port_GameActivity_nativeTouchReset(JNIEnv *env, jclass cls)
 {

@@ -43,6 +43,7 @@ static struct {
 
 static int im_enabled(void)
 {
+    if (caps.minor < 2) return 0;
     static int on = -1;
     if (on < 0) { const char *e = getenv("CRYO_ICE_MASK"); on = e ? atoi(e) != 0 : 1; if (!on) R10_LOG("GLES: ammo counter above the ice off"); }
     return on && !im.failed;
